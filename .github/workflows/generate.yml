@@ -9,7 +9,7 @@ on:
 jobs:
   run-surgio:
     runs-on: ubuntu-latest
-    environment: prod  # 使用 prod 环境
+    # environment: prod  # 使用 prod 环境
 
     steps:
       - name: Checkout repository
@@ -35,7 +35,7 @@ jobs:
           echo "AK length: ${#AK}"
           echo "SK length: ${#SK}"
 
-      - name: Run Surgio
+      - name: Update Surgio
         env:
           AK: ${{ secrets.AK }}
           SK: ${{ secrets.SK }}

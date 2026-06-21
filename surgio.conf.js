@@ -10,6 +10,9 @@ const uuid = '5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d';
  * 使用文档：https://surgio.royli.dev/
  */
 module.exports = {
+  clashConfig: {
+    enableHysteria2: true,
+  },
   // cache: {
   //   type: 'redis',
   //   redisUrl: process.env.REDIS_URL,
@@ -36,7 +39,8 @@ module.exports = {
     otherFilter: utils.useKeywords(['免费', 'Free', '应急', '剩余', '游戏']),
     ikuuuFilter: utils.useKeywords(['ikuuu']),
     hitunFilter: utils.useKeywords(['hitun']),
-  },
+    hailongFilter: utils.useKeywords(['hailong']),
+      },
 
   artifacts: [
     /**
@@ -45,8 +49,21 @@ module.exports = {
     {
       name: `stardust_${uuid}.yaml`,
       template: 'clash',
-      provider: 'hitun',
-      combineProviders: ['stardust', 'ikuuu', 'no626'],
+      provider: 'stardust',
+      combineProviders: ['hailong'],
+      // combineProviders: ['hailong', 'ikuuu', 'hitun', 'no626'],
+      customParams: {
+        dns: true,
+      }
+    },
+    /**
+     * Clash Web3 - 包含 Web3 规则提供者和新加坡/日本/韩国代理组
+     */
+    {
+      name: `web3.yaml`,
+      template: 'clash_web3',
+      provider: 'stardust',
+      combineProviders: ['hailong'],
       customParams: {
         dns: true,
       }

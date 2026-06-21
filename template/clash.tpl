@@ -217,45 +217,53 @@ proxy-groups:
   url: https://chat.openai.com/cdn-cgi/trace
   interval: 600
   tolerance: 100
+{% set nodeNames = getClashNodeNames(nodeList) %}
+{% set usNodes = getClashNodeNames(nodeList, usFilter) %}
 - type: url-test
   name: 🇺🇸 US
-  proxies: {{ getClashNodeNames(nodeList, usFilter) | json }}
+  proxies: {{ (usNodes if usNodes.length > 0 else nodeNames) | json }}
   url: https://www.hulu.com/
   interval: 36000
   tolerance: 50
+{% set hkNodes = getClashNodeNames(nodeList, customFilters.HKFilter) %}
 - type: url-test
   name: 🇭🇰 HK
-  proxies: {{ getClashNodeNames(nodeList, customFilters.HKFilter) | json }}
+  proxies: {{ (hkNodes if hkNodes.length > 0 else nodeNames) | json }}
   url: {{ proxyTestUrl }}
   interval: 600
   tolerance: 50
+{% set sgNodes = getClashNodeNames(nodeList, singaporeFilter) %}
 - type: url-test
   name: 🇸🇬 SG
-  proxies: {{ getClashNodeNames(nodeList, singaporeFilter) | json }}
+  proxies: {{ (sgNodes if sgNodes.length > 0 else nodeNames) | json }}
   url: {{ proxyTestUrl }}
   interval: 3600
   tolerance: 100
+{% set jpNodes = getClashNodeNames(nodeList, customFilters.JPFilter) %}
 - type: url-test
   name: 🇯🇵 JP
-  proxies: {{ getClashNodeNames(nodeList, customFilters.JPFilter) | json }}
+  proxies: {{ (jpNodes if jpNodes.length > 0 else nodeNames) | json }}
   url: {{ proxyTestUrl }}
   interval: 3600
   tolerance: 100
+{% set krNodes = getClashNodeNames(nodeList, koreaFilter) %}
 - type: url-test
   name: 🇰🇷 KR
-  proxies: {{ getClashNodeNames(nodeList, koreaFilter) | json }}
+  proxies: {{ (krNodes if krNodes.length > 0 else (getClashNodeNames(nodeList, japanFilter) if getClashNodeNames(nodeList, japanFilter).length > 0 else nodeNames)) | json }}
   url: {{ proxyTestUrl }}
   interval: 36000
   tolerance: 100
+{% set twNodes = getClashNodeNames(nodeList, taiwanFilter) %}
 - type: url-test
   name: 🇨🇳 TW
-  proxies: {{ getClashNodeNames(nodeList, taiwanFilter) | json }}
+  proxies: {{ (twNodes if twNodes.length > 0 else nodeNames) | json }}
   url: {{ proxyTestUrl }}
   interval: 3600
   tolerance: 100
+{% set asianNodes = getClashNodeNames(nodeList, customFilters.asianFilter) %}
 - type: url-test
   name: 🇮🇳 亚洲
-  proxies: {{ getClashNodeNames(nodeList, customFilters.asianFilter) | json }}
+  proxies: {{ (asianNodes if asianNodes.length > 0 else (sgNodes if sgNodes.length > 0 else nodeNames)) | json }}
   url: {{ proxyTestUrl }}
   interval: 36000
 - type: select
@@ -263,16 +271,24 @@ proxy-groups:
   proxies:
     - DIRECT
     - 🚀 自动选择
+{% set rowNodes = getClashNodeNames(nodeList, customFilters.rowFilter) %}
+{% set otherNodes = getClashNodeNames(nodeList, customFilters.otherFilter) %}
 - type: url-test
   name: 🌏 World
-  proxies: {{ getClashNodeNames(nodeList, customFilters.rowFilter) | json }}
+  proxies: {{ (rowNodes if rowNodes.length > 0 else nodeNames) | json }}
   url: {{ proxyTestUrl }}
   interval: 3600
 - type: url-test
   name: 📌 其他
-  proxies: {{ getClashNodeNames(nodeList, customFilters.otherFilter) | json }}
+  proxies: {{ (otherNodes if otherNodes.length > 0 else nodeNames) | json }}
   url: {{ proxyTestUrl }}
   interval: 3600
+- type: url-test
+  name: 🌐 Web3 # 新加坡/日本/韩国代理组
+  proxies: [🇸🇬 SG, 🇯🇵 JP, 🇰🇷 KR]
+  url: {{ proxyTestUrl }}
+  interval: 600
+  tolerance: 50
 
 rule-providers: # ClashX Premium features
   my_ai:
@@ -355,11 +371,20 @@ rule-providers: # ClashX Premium features
     path: ./ruleset/ai.list
     url: "https://gist.githubusercontent.com/sarices/017da597ae6b28063bbdd52693d78385/raw/d2ea246002a94e5ad7486ec96586c6e63500330e/ai.list"
     interval: 86400
+  web3:
+    type: http
+    behavior: classical
+    format: text
+    url: "https://raw.githubusercontent.com/enriquephl/QuantumultX_config/main/ClashRuleSet/Clash/Web3.list"
+    path: ./ruleset/web3.list
+    interval: 86400
 
 rules:
 # -------------------------- AI --------------------------
 - RULE-SET,ai,🌐 AI
 - RULE-SET,my_ai,🌐 AI
+# -------------------------- Web3 --------------------------
+- RULE-SET,web3,🌐 Web3
 # -------------------------- custom rules --------------------------
 - RULE-SET,us_rules,🇺🇸 US
 - RULE-SET,ruleset,🚀 自动选择
