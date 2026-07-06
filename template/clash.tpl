@@ -213,7 +213,7 @@ proxy-groups:
   tolerance: 50
 - type: url-test
   name: 🌐 AI # 针对封锁亚洲的情况
-  proxies: [🇺🇸 US, 🌏 World]
+  proxies: [🇺🇸 US, 🌏 World, 🇸🇬 SG, 🇯🇵 JP, 🇰🇷 KR, 🇨🇳 TW]
   url: https://chat.openai.com/cdn-cgi/trace
   interval: 600
   tolerance: 100

@@ -12,6 +12,8 @@ const uuid = '5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d';
 module.exports = {
   clashConfig: {
     enableHysteria2: true,
+    enableVless: true,
+    clashCore: 'clash.meta',
   },
   // cache: {
   //   type: 'redis',
@@ -40,6 +42,8 @@ module.exports = {
     ikuuuFilter: utils.useKeywords(['ikuuu']),
     hitunFilter: utils.useKeywords(['hitun']),
     hailongFilter: utils.useKeywords(['hailong']),
+    liangxinFilter: utils.useKeywords(['liangxin']),
+    ecydyFilter: utils.useKeywords(['ecydy']),
       },
 
   artifacts: [
@@ -50,8 +54,7 @@ module.exports = {
       name: `stardust_${uuid}.yaml`,
       template: 'clash',
       provider: 'stardust',
-      combineProviders: ['hailong'],
-      // combineProviders: ['hailong', 'ikuuu', 'hitun', 'no626'],
+      combineProviders: ['hailong', 'liangxin', 'ecydy'],
       customParams: {
         dns: true,
       }
@@ -63,7 +66,7 @@ module.exports = {
       name: `web3.yaml`,
       template: 'clash_web3',
       provider: 'stardust',
-      combineProviders: ['hailong'],
+      combineProviders: ['hailong', 'liangxin', 'ecydy'],
       customParams: {
         dns: true,
       }
@@ -102,4 +105,3 @@ module.exports = {
     useCacheOnError: true,//是否在 Artifact 生成错误时使用缓存（上一次正确请求的结果）。如果 Artifact 中的某个 Provider 经常请求错误则建议开启这个选项，可以避免 Clash 等客户端在配置文件请求报错的时候崩溃。
   },
 };
-

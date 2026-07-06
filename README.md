@@ -14,8 +14,11 @@
     - upload：定义了上传方式
     - gateway：定义了远程部署方式
 - provider: 保存了我们的几个梯子源
-    - hitun: https://hitun.io/ 购买的梯子
-    - stardust: 我们自己部署的梯子
+    - stardust: 我们自己部署的梯子，当前包含 gpu4 Shadowsocks 节点
+    - hailong: BigME Clash 订阅源
+    - liangxin: 良心云 Clash 订阅源
+    - ecydy: Ecydy Clash 订阅源
+    - hitun/no626/ikuuu: 历史 provider，未必会参与当前 artifact
 - template：模板文件，用于生成最后的clash脚本
     - snippet：规则集
         - my_rules：自定义规则
@@ -26,10 +29,12 @@
 
 **使用方式**
 - 首先需要在翻墙环境才可以下载remote snippets
-- 使用`sh run_update.sh`，完成整个步骤
-- 更新脚本：`npx surgio generate`，生成的模板会保存在“dist”文件夹里
-- 上传至OSS：`npx surgio upload`，模板会上传至制定位置
+- 本地生成：`npx surgio generate`，生成的模板会保存在“dist”文件夹里
+- 校验 Clash 配置：`verge-mihomo -t -d <Clash Verge 配置目录> -f dist/<配置文件名>.yaml`
+- 上传至OSS：`npx surgio upload`，模板会上传至指定位置
+- 一键生成并上传：`./update.sh`
 - 部署至云端：`npx vercel --prod`，具体见[文档](https://surgio.js.org/guide/advance/api-gateway.html#%E9%83%A8%E7%BD%B2-vercel)
+- `dist/` 是本地生成物，已在 `.gitignore` 中忽略，不需要提交
     
 
 # 环境变量

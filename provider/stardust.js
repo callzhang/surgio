@@ -10,6 +10,10 @@ module.exports = {
       port: 1080,
       method: '2022-blake3-aes-256-gcm',
       password: 'Qmtrol/9/9mNlFsjJyWoJrOS2kZ/YZACsFKejTvmGLY=',
+      interfaceName: 'utun4',
+      clashConfig: {
+        clashCore: 'clash.meta',
+      },
       udpRelay: true,
     },
   ],
