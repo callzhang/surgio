@@ -1,0 +1,930 @@
+# Cloudflare XHTTP Public Proxy Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build an authenticated Surgio subscription containing a Cloudflare Tunnel-backed VLESS XHTTP primary node and WebSocket compatibility node, while keeping the Tailscale Shadowsocks node private.
+
+**Architecture:** Surgio reads deployment values from environment-backed public and private providers and emits separate router/public and desktop/private artifacts. Cloudflare terminates public TLS and forwards a named Tunnel to loopback-only gpu4 services; Xray-core handles XHTTP `packet-up` and WebSocket, while unknown paths return an ordinary 404. The existing authenticated Surgio Gateway distributes subscriptions; public OSS upload is removed from the credential-bearing path.
+
+**Tech Stack:** Node.js 18+, Surgio 3.16, Node test runner, Mihomo, Xray-core, Cloudflare Tunnel (`cloudflared`), systemd, Netlify/Vercel Surgio Gateway.
+
+---
+
+## File map
+
+- `provider/required-env.js`: validates deployment inputs with one stable error contract.
+- `provider/stardust_public.js`: defines the Cloudflare XHTTP and WebSocket VLESS nodes.
+- `provider/stardust.js`: retains only the Tailscale Shadowsocks node and reads its rotated password from the environment.
+- `surgio.conf.js`: separates public/router and private/desktop artifacts and moves gateway authentication to an environment variable.
+- `template/clash.tpl`: uses transport reachability rather than OpenAI/Hulu availability for node health.
+- `template/clash_web3.tpl`: receives the same neutral health-check behavior where applicable.
+- `test/stardust-providers.test.js`: verifies provider schema, secret boundaries, transport settings, and artifact separation.
+- `test/gpu4-config.test.js`: verifies generated gpu4 runtime files bind only to loopback and route unknown paths to 404.
+- `deploy/gpu4/render-config.js`: renders secret-bearing Xray, Caddy, and cloudflared runtime files outside the repository.
+- `.env.example`: documents required variable names without values.
+- `.github/workflows/generate.yml`: tests generation but no longer uploads credential-bearing artifacts to public OSS.
+- `README.md`: documents public/private subscriptions, deployment inputs, validation, and rotation.
+- `update.sh`: local-only ignored script; sources `.env`, tests, lints, and generates without public upload.
+
+## Task 1: Add the provider boundary tests
+
+**Files:**
+- Create: `test/stardust-providers.test.js`
+- Modify: `package.json`
+
+- [ ] **Step 1: Add the Node test command**
+
+Add this script to `package.json`:
+
+```json
+"test": "node --test test/*.test.js"
+```
+
+- [ ] **Step 2: Write the failing provider tests**
+
+Create `test/stardust-providers.test.js`:
+
+```js
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { getClashNodes } = require('surgio/build/utils/clash');
+
+const ENV = {
+  STARDUST_PUBLIC_HOST: 'edge.invalid',
+  STARDUST_PUBLIC_UUID: '11111111-1111-4111-8111-111111111111',
+  STARDUST_XHTTP_PATH: '/xhttp-test',
+  STARDUST_WS_PATH: '/ws-test',
+  STARDUST_PRIVATE_SS_PASSWORD: 'test-only-password',
+  SURGIO_GATEWAY_TOKEN: 'test-only-gateway-token',
+};
+
+function load(modulePath) {
+  Object.assign(process.env, ENV);
+  delete require.cache[require.resolve(modulePath)];
+  return require(modulePath);
+}
+
+test('public provider emits XHTTP primary and WebSocket compatibility nodes', () => {
+  const provider = load('../provider/stardust_public');
+  const nodes = getClashNodes(provider.nodeList);
+
+  assert.equal(nodes.length, 2);
+  assert.deepEqual(
+    nodes.map(node => node.network),
+    ['xhttp', 'ws']
+  );
+  assert.equal(nodes[0].server, ENV.STARDUST_PUBLIC_HOST);
+  assert.equal(nodes[0].servername, ENV.STARDUST_PUBLIC_HOST);
+  assert.equal(nodes[0].udp, false);
+  assert.deepEqual(nodes[0]['xhttp-opts'], {
+    path: ENV.STARDUST_XHTTP_PATH,
+    mode: 'packet-up',
+  });
+  assert.equal(nodes[1]['ws-opts'].path, ENV.STARDUST_WS_PATH);
+  assert.equal(nodes[1]['ws-opts'].headers.Host, ENV.STARDUST_PUBLIC_HOST);
+  assert.ok(nodes.every(node => node.tfo !== true));
+  assert.ok(nodes.every(node => node['interface-name'] === undefined));
+});
+
+test('private provider emits only the Tailscale Shadowsocks node', () => {
+  const provider = load('../provider/stardust');
+  const nodes = getClashNodes(provider.nodeList);
+
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].type, 'ss');
+  assert.equal(nodes[0].server, '100.93.145.69');
+  assert.equal(nodes[0].password, ENV.STARDUST_PRIVATE_SS_PASSWORD);
+  assert.equal(nodes[0].tfo, undefined);
+  assert.equal(nodes[0]['interface-name'], undefined);
+});
+
+test('router artifact uses public provider and desktop artifact adds private provider', () => {
+  const config = load('../surgio.conf');
+  const router = config.artifacts.find(item => item.name.startsWith('stardust_'));
+  const desktop = config.artifacts.find(item => item.name.startsWith('stardust_private_'));
+
+  assert.equal(router.provider, 'stardust_public');
+  assert.ok(!router.combineProviders.includes('stardust'));
+  assert.equal(desktop.provider, 'stardust_public');
+  assert.ok(desktop.combineProviders.includes('stardust'));
+  assert.equal(config.gateway.accessToken, ENV.SURGIO_GATEWAY_TOKEN);
+});
+```
+
+- [ ] **Step 3: Run the tests and verify the expected failure**
+
+Run:
+
+```bash
+npm test
+```
+
+Expected: FAIL because `provider/stardust_public.js` and the private artifact do not exist.
+
+- [ ] **Step 4: Commit the failing tests**
+
+```bash
+git add package.json test/stardust-providers.test.js
+git commit -m "test: define public and private proxy boundaries"
+```
+
+## Task 2: Implement environment-backed public and private providers
+
+**Files:**
+- Create: `provider/required-env.js`
+- Create: `provider/stardust_public.js`
+- Modify: `provider/stardust.js`
+- Test: `test/stardust-providers.test.js`
+
+- [ ] **Step 1: Create the environment validator**
+
+Create `provider/required-env.js`:
+
+```js
+'use strict';
+
+module.exports = function requiredEnv(name) {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`${name} is required`);
+  }
+  return value;
+};
+```
+
+- [ ] **Step 2: Create the public provider**
+
+Create `provider/stardust_public.js`:
+
+```js
+'use strict';
+
+const requiredEnv = require('./required-env');
+
+const hostname = requiredEnv('STARDUST_PUBLIC_HOST');
+const uuid = requiredEnv('STARDUST_PUBLIC_UUID');
+
+module.exports = {
+  type: 'custom',
+  nodeList: [
+    {
+      nodeName: '🇺🇸 stardust-gpu4-cf-xhttp',
+      type: 'vless',
+      hostname,
+      port: 443,
+      method: 'none',
+      uuid,
+      network: 'xhttp',
+      tls: true,
+      sni: hostname,
+      clientFingerprint: 'chrome',
+      udpRelay: false,
+      xhttpOpts: {
+        path: requiredEnv('STARDUST_XHTTP_PATH'),
+        mode: 'packet-up',
+      },
+      clashConfig: { clashCore: 'clash.meta' },
+    },
+    {
+      nodeName: '🇺🇸 stardust-gpu4-cf-ws',
+      type: 'vless',
+      hostname,
+      port: 443,
+      method: 'none',
+      uuid,
+      network: 'ws',
+      tls: true,
+      sni: hostname,
+      clientFingerprint: 'chrome',
+      udpRelay: false,
+      wsOpts: {
+        path: requiredEnv('STARDUST_WS_PATH'),
+        headers: { Host: hostname },
+      },
+      clashConfig: { clashCore: 'clash.meta' },
+    },
+  ],
+};
+```
+
+- [ ] **Step 3: Remove the tracked private password**
+
+Change `provider/stardust.js` so the password is loaded from the environment and the node remains Tailscale-only:
+
+```js
+'use strict';
+
+const requiredEnv = require('./required-env');
+
+module.exports = {
+  type: 'custom',
+  nodeList: [
+    {
+      nodeName: '🇺🇸 stardust-gpu4-ts',
+      type: 'shadowsocks',
+      hostname: '100.93.145.69',
+      port: 1080,
+      method: '2022-blake3-aes-256-gcm',
+      password: requiredEnv('STARDUST_PRIVATE_SS_PASSWORD'),
+      clashConfig: { clashCore: 'clash.meta' },
+      udpRelay: true,
+    },
+  ],
+};
+```
+
+- [ ] **Step 4: Run provider tests**
+
+Run:
+
+```bash
+npm test
+```
+
+Expected: public and private node tests PASS; artifact separation still FAILS.
+
+- [ ] **Step 5: Commit provider implementation**
+
+```bash
+git add provider/required-env.js provider/stardust_public.js provider/stardust.js
+git commit -m "feat: add environment-backed Cloudflare proxy nodes"
+```
+
+## Task 3: Split artifacts and neutralize transport health checks
+
+**Files:**
+- Modify: `surgio.conf.js:49-105`
+- Modify: `template/clash.tpl:207-227`
+- Modify: `template/clash_web3.tpl`
+- Test: `test/stardust-providers.test.js`
+
+- [ ] **Step 1: Split router and desktop artifacts**
+
+Keep the existing `stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml` name for the router, change its provider to `stardust_public`, and add a private artifact:
+
+```js
+{
+  name: `stardust_${uuid}.yaml`,
+  template: 'clash',
+  provider: 'stardust_public',
+  combineProviders: ['hailong', 'ecydy', 'ikuuu', 'hailong2'],
+  customParams: { dns: true },
+},
+{
+  name: `stardust_private_${uuid}.yaml`,
+  template: 'clash',
+  provider: 'stardust_public',
+  combineProviders: ['stardust', 'hailong', 'ecydy', 'ikuuu', 'hailong2'],
+  customParams: { dns: true },
+},
+```
+
+Change `web3.yaml` to use `stardust_public`. Change gateway authentication to:
+
+```js
+gateway: {
+  auth: true,
+  accessToken: require('./provider/required-env')('SURGIO_GATEWAY_TOKEN'),
+  useCacheOnError: true,
+},
+```
+
+- [ ] **Step 2: Replace site-specific health checks**
+
+In `template/clash.tpl`, replace both the AI and US test URLs with:
+
+```yaml
+url: {{ proxyTestUrl }}
+```
+
+Apply the same rule to any OpenAI, Hulu, Netflix, or region-specific `url-test` URL in `template/clash_web3.tpl`. Do not change routing rules; only change liveness checks.
+
+- [ ] **Step 3: Add health-check assertions**
+
+Append to `test/stardust-providers.test.js`:
+
+```js
+const fs = require('node:fs');
+
+test('transport health checks do not depend on region-specific sites', () => {
+  for (const file of ['template/clash.tpl', 'template/clash_web3.tpl']) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(content, /url:\s+https:\/\/(?:chat\.openai\.com|www\.hulu\.com)/);
+  }
+});
+```
+
+- [ ] **Step 4: Run unit tests and lint**
+
+```bash
+npm test
+npm run lint
+```
+
+Expected: PASS.
+
+- [ ] **Step 5: Commit artifact separation**
+
+```bash
+git add surgio.conf.js template/clash.tpl template/clash_web3.tpl test/stardust-providers.test.js
+git commit -m "feat: separate router and Tailscale artifacts"
+```
+
+## Task 4: Protect subscription distribution
+
+**Files:**
+- Create: `.env.example`
+- Modify: `.github/workflows/generate.yml`
+- Modify: `README.md`
+- Modify locally only: `.env`, `update.sh`
+
+- [ ] **Step 1: Document non-secret variable names**
+
+Create `.env.example`:
+
+```dotenv
+AK=
+SK=
+REDIS_URL=
+SURGIO_GATEWAY_TOKEN=
+STARDUST_PUBLIC_HOST=
+STARDUST_PUBLIC_UUID=
+STARDUST_XHTTP_PATH=
+STARDUST_WS_PATH=
+STARDUST_PRIVATE_SS_PASSWORD=
+CLOUDFLARE_TUNNEL_ID=
+```
+
+- [ ] **Step 2: Stop CI from uploading credentials to public OSS**
+
+Change `.github/workflows/generate.yml` so the final command block is:
+
+```yaml
+- name: Test and generate Surgio artifacts
+  env:
+    SURGIO_GATEWAY_TOKEN: ${{ secrets.SURGIO_GATEWAY_TOKEN }}
+    STARDUST_PUBLIC_HOST: ${{ secrets.STARDUST_PUBLIC_HOST }}
+    STARDUST_PUBLIC_UUID: ${{ secrets.STARDUST_PUBLIC_UUID }}
+    STARDUST_XHTTP_PATH: ${{ secrets.STARDUST_XHTTP_PATH }}
+    STARDUST_WS_PATH: ${{ secrets.STARDUST_WS_PATH }}
+    STARDUST_PRIVATE_SS_PASSWORD: ${{ secrets.STARDUST_PRIVATE_SS_PASSWORD }}
+    SURGIO_NETWORK_TIMEOUT: 30000
+    SURGIO_NETWORK_RETRY: 3
+    NODE_OPTIONS: '--no-warnings'
+  run: |
+    set -e
+    set -o pipefail
+    npm test
+    npm run lint
+    npx surgio generate
+```
+
+Remove the CI `npx surgio upload` command and the AK/SK debug step. The gateway remains the credential-bearing subscription channel.
+
+- [ ] **Step 3: Make the ignored local update script safe**
+
+Replace `update.sh` locally with:
+
+```bash
+#!/bin/bash
+
+set -e
+set -o pipefail
+
+set -a
+. ./.env
+set +a
+
+npm test
+npm run lint
+npx surgio generate
+```
+
+Do not add `update.sh` or `.env` to git. Do not run `surgio upload` after the new UUID is configured.
+
+- [ ] **Step 4: Document authenticated subscription URLs**
+
+Add to `README.md`:
+
+```markdown
+## 公共与私人订阅
+
+- 路由器使用 `stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml`，只包含 Cloudflare 公共节点和第三方 provider。
+- 已加入 Tailscale 的电脑使用 `stardust_private_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml`，额外包含 gpu4 私有节点。
+- 凭据型 artifact 只通过 Surgio Gateway 分发，URL 必须包含 `access_token`；不得上传到公开 OSS。
+- `./update.sh` 只测试、lint 和生成，不执行公开上传。
+```
+
+- [ ] **Step 5: Verify no tracked source contains the old credential contract**
+
+Run:
+
+```bash
+git grep -nE "accessToken: '[^']+'|password: '[^']+'" -- '*.js'
+```
+
+Expected: no tracked gateway token or Shadowsocks password literal in provider/config files.
+
+- [ ] **Step 6: Commit subscription protection**
+
+```bash
+git add .env.example .github/workflows/generate.yml README.md
+git commit -m "security: protect credential-bearing subscriptions"
+```
+
+## Task 5: Add deterministic gpu4 runtime rendering
+
+**Files:**
+- Create: `deploy/gpu4/render-config.js`
+- Create: `test/gpu4-config.test.js`
+
+- [ ] **Step 1: Write a failing renderer test**
+
+Create `test/gpu4-config.test.js` that runs the renderer into a temporary directory and asserts:
+
+```js
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { render } = require('../deploy/gpu4/render-config');
+
+test('gpu4 configs expose only a loopback origin behind the tunnel', () => {
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu4-config-'));
+  render(output, {
+    STARDUST_PUBLIC_HOST: 'edge.invalid',
+    STARDUST_PUBLIC_UUID: '11111111-1111-4111-8111-111111111111',
+    STARDUST_XHTTP_PATH: '/xhttp-test',
+    STARDUST_WS_PATH: '/ws-test',
+    CLOUDFLARE_TUNNEL_ID: '22222222-2222-4222-8222-222222222222',
+  });
+
+  const xray = JSON.parse(fs.readFileSync(path.join(output, 'xray.json')));
+  assert.deepEqual(xray.inbounds.map(item => item.listen), ['127.0.0.1', '127.0.0.1']);
+  assert.deepEqual(xray.inbounds.map(item => item.streamSettings.network), ['xhttp', 'ws']);
+  assert.equal(xray.inbounds[0].streamSettings.xhttpSettings.mode, 'packet-up');
+
+  const caddy = fs.readFileSync(path.join(output, 'Caddyfile'), 'utf8');
+  assert.match(caddy, /handle_path \/xhttp-test\*/);
+  assert.match(caddy, /handle_path \/ws-test\*/);
+  assert.match(caddy, /respond "Not Found" 404/);
+
+  const tunnel = fs.readFileSync(path.join(output, 'cloudflared.yml'), 'utf8');
+  assert.match(tunnel, /service: http:\/\/127\.0\.0\.1:8080/);
+  assert.match(tunnel, /service: http_status:404/);
+});
+```
+
+- [ ] **Step 2: Run the renderer test**
+
+```bash
+npm test
+```
+
+Expected: FAIL because the renderer does not exist.
+
+- [ ] **Step 3: Implement the renderer**
+
+Create `deploy/gpu4/render-config.js`:
+
+```js
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { VlessNodeConfigValidator } = require('surgio/build/validators/vless');
+
+function required(env, name) {
+  const value = env[name];
+  if (!value) {
+    throw new Error(`${name} is required`);
+  }
+  return value;
+}
+
+function hostname(env) {
+  const value = required(env, 'STARDUST_PUBLIC_HOST');
+  const parsed = new URL(`https://${value}`);
+  if (parsed.hostname !== value || parsed.pathname !== '/') {
+    throw new Error('STARDUST_PUBLIC_HOST must be a hostname');
+  }
+  return value;
+}
+
+function publicPath(env, name) {
+  const value = required(env, name);
+  const parsed = new URL(value, 'https://renderer.invalid');
+  if (parsed.pathname !== value || value === '/') {
+    throw new Error(`${name} must be a non-root URL path`);
+  }
+  return value;
+}
+
+function writePrivate(filename, content) {
+  fs.writeFileSync(filename, content, { mode: 0o600 });
+  fs.chmodSync(filename, 0o600);
+}
+
+function render(output, env) {
+  const host = hostname(env);
+  const uuid = required(env, 'STARDUST_PUBLIC_UUID');
+  const xhttpPath = publicPath(env, 'STARDUST_XHTTP_PATH');
+  const wsPath = publicPath(env, 'STARDUST_WS_PATH');
+  const tunnelId = required(env, 'CLOUDFLARE_TUNNEL_ID');
+
+  VlessNodeConfigValidator.parse({
+    nodeName: 'validation',
+    type: 'vless',
+    hostname: host,
+    port: 443,
+    method: 'none',
+    uuid,
+    network: 'xhttp',
+    tls: true,
+    xhttpOpts: { path: xhttpPath, mode: 'packet-up' },
+  });
+
+  const xray = {
+    log: { loglevel: 'warning' },
+    inbounds: [
+      {
+        tag: 'vless-xhttp',
+        listen: '127.0.0.1',
+        port: 10000,
+        protocol: 'vless',
+        settings: { clients: [{ id: uuid }], decryption: 'none' },
+        streamSettings: {
+          network: 'xhttp',
+          xhttpSettings: { path: '/', mode: 'packet-up' },
+        },
+      },
+      {
+        tag: 'vless-ws',
+        listen: '127.0.0.1',
+        port: 10001,
+        protocol: 'vless',
+        settings: { clients: [{ id: uuid }], decryption: 'none' },
+        streamSettings: { network: 'ws', wsSettings: { path: '/' } },
+      },
+    ],
+    outbounds: [
+      { tag: 'direct', protocol: 'freedom' },
+      { tag: 'blocked', protocol: 'blackhole' },
+    ],
+  };
+
+  const caddy = `{
+  auto_https off
+  admin off
+}
+
+:8080 {
+  bind 127.0.0.1
+
+  handle_path ${xhttpPath}* {
+    reverse_proxy 127.0.0.1:10000 {
+      flush_interval -1
+    }
+  }
+
+  handle_path ${wsPath}* {
+    reverse_proxy 127.0.0.1:10001 {
+      flush_interval -1
+    }
+  }
+
+  respond "Not Found" 404
+}
+`;
+
+  const cloudflared = `tunnel: ${tunnelId}
+credentials-file: /etc/cloudflared/${tunnelId}.json
+ingress:
+  - hostname: ${host}
+    service: http://127.0.0.1:8080
+    originRequest:
+      httpHostHeader: ${host}
+  - service: http_status:404
+`;
+
+  fs.mkdirSync(output, { recursive: true, mode: 0o700 });
+  writePrivate(path.join(output, 'xray.json'), `${JSON.stringify(xray, null, 2)}\n`);
+  writePrivate(path.join(output, 'Caddyfile'), caddy);
+  writePrivate(path.join(output, 'cloudflared.yml'), cloudflared);
+}
+
+if (require.main === module) {
+  const output = process.argv[2];
+  if (!output) {
+    throw new Error('output directory is required');
+  }
+  render(output, process.env);
+  process.stdout.write('Rendered 3 runtime files\n');
+}
+
+module.exports = { render };
+```
+
+The CLI contract is:
+
+```bash
+node deploy/gpu4/render-config.js /private/tmp/stardust-gpu4-runtime
+```
+
+Expected stdout: `Rendered 3 runtime files` and no secret values.
+
+- [ ] **Step 4: Run tests and inspect rendered bindings**
+
+```bash
+npm test
+STARDUST_PUBLIC_HOST=edge.invalid \
+STARDUST_PUBLIC_UUID=11111111-1111-4111-8111-111111111111 \
+STARDUST_XHTTP_PATH=/xhttp-test \
+STARDUST_WS_PATH=/ws-test \
+CLOUDFLARE_TUNNEL_ID=22222222-2222-4222-8222-222222222222 \
+node deploy/gpu4/render-config.js /private/tmp/stardust-gpu4-runtime
+rg -n '0\.0\.0\.0|100\.93\.145\.69' /private/tmp/stardust-gpu4-runtime
+```
+
+Expected: tests PASS; final `rg` returns no matches.
+
+- [ ] **Step 5: Commit runtime rendering**
+
+```bash
+git add deploy/gpu4/render-config.js test/gpu4-config.test.js
+git commit -m "feat: render loopback-only gpu4 proxy config"
+```
+
+## Task 6: Run read-only compatibility and infrastructure preflight
+
+**Files:** none
+
+- [ ] **Step 1: Confirm the router controller and Mihomo build**
+
+Run locally:
+
+```bash
+curl --noproxy '*' --fail --silent --show-error http://192.168.51.1:9990/version
+curl --noproxy '*' --fail --silent --show-error http://192.168.51.1:9990/configs
+```
+
+Expected: JSON identifying Mihomo v1.19.26 and the current running configuration. If the controller requires a secret, repeat with `Authorization: Bearer $MIHOMO_CONTROLLER_SECRET` without printing the secret.
+
+- [ ] **Step 2: Obtain authorization for remote inspection**
+
+Before SSH, state that the exact target is `stardust-gpu4-stardust` and the commands only inspect OS, installed binaries, listeners, systemd services, Xray config-test support, and Cloudflare tunnel login state.
+
+- [ ] **Step 3: Inspect gpu4 without changing it**
+
+Run after authorization:
+
+```bash
+ssh stardust-gpu4-stardust 'uname -a; command -v xray; command -v caddy; command -v cloudflared; systemctl is-active xray caddy cloudflared 2>/dev/null || true; systemctl cat xray caddy cloudflared 2>/dev/null || true; ss -lntup; cloudflared tunnel list --output json 2>/dev/null || true'
+```
+
+Expected: Linux host details plus an explicit inventory and service users. The standard deployment below requires systemd groups `xray`, `caddy`, and `cloudflared`. If systemd, a required binary, or those service identities are unavailable, stop before mutation and revise the deployment commands for the observed OS; do not install packages by assumption.
+
+- [ ] **Step 4: Confirm the exact Mihomo XHTTP schema locally**
+
+Use the installed Surgio mapper and a dummy UUID:
+
+```bash
+STARDUST_PUBLIC_HOST=edge.invalid \
+STARDUST_PUBLIC_UUID=11111111-1111-4111-8111-111111111111 \
+STARDUST_XHTTP_PATH=/xhttp-test \
+STARDUST_WS_PATH=/ws-test \
+node -e "const p=require('./provider/stardust_public'); const {getClashNodes}=require('surgio/build/utils/clash'); console.log(JSON.stringify(getClashNodes(p.nodeList), null, 2))"
+```
+
+Expected: `network: "xhttp"`, `xhttp-opts.mode: "packet-up"`, TLS, SNI, and no TFO/interface binding.
+
+## Task 7: Deploy gpu4 services and Cloudflare Tunnel
+
+**Files:**
+- Local runtime: `/private/tmp/stardust-gpu4-runtime/xray.json`
+- Local runtime: `/private/tmp/stardust-gpu4-runtime/Caddyfile`
+- Local runtime: `/private/tmp/stardust-gpu4-runtime/cloudflared.yml`
+- Remote: `/etc/xray/config.json`
+- Remote: `/etc/caddy/Caddyfile`
+- Remote: `/etc/cloudflared/config.yml`
+
+- [ ] **Step 1: Generate new credentials without printing them**
+
+First set `STARDUST_PUBLIC_HOST` in the ignored `.env` to the chosen hostname from the user's Cloudflare zone. Then rotate every credential with this local command:
+
+```bash
+node -e "const crypto=require('node:crypto'); const fs=require('node:fs'); const dotenv=require('dotenv'); const file='.env'; const values=dotenv.parse(fs.readFileSync(file)); if(!values.STARDUST_PUBLIC_HOST) throw new Error('STARDUST_PUBLIC_HOST is required'); Object.assign(values,{STARDUST_PUBLIC_UUID:crypto.randomUUID(),STARDUST_XHTTP_PATH:'/assets/'+crypto.randomBytes(18).toString('hex'),STARDUST_WS_PATH:'/stream/'+crypto.randomBytes(18).toString('hex'),SURGIO_GATEWAY_TOKEN:crypto.randomBytes(32).toString('hex'),STARDUST_PRIVATE_SS_PASSWORD:crypto.randomBytes(32).toString('base64')}); fs.writeFileSync(file,Object.entries(values).map(([key,value])=>key+'='+value).join('\n')+'\n',{mode:0o600}); fs.chmodSync(file,0o600)"
+```
+
+Expected: exit 0 and no stdout. Do not reuse any value already present in git history or public OSS.
+
+- [ ] **Step 2: Obtain authorization for the exact external changes**
+
+List these actions before execution: copy runtime files to gpu4, install or update Xray/Caddy/cloudflared only if Task 6 proves necessary, replace their configs, create/route one named Cloudflare tunnel, restart those three services, rotate the private Shadowsocks key, and later replace the router subscription.
+
+- [ ] **Step 3: Select or create the named tunnel**
+
+On gpu4, list tunnels first:
+
+```bash
+ssh stardust-gpu4-stardust 'cloudflared tunnel list'
+```
+
+If `stardust-gpu4` is absent, create it. Then load the local hostname without printing it and route DNS:
+
+```bash
+ssh stardust-gpu4-stardust 'cloudflared tunnel create stardust-gpu4'
+set -a
+. ./.env
+set +a
+ssh stardust-gpu4-stardust "cloudflared tunnel route dns stardust-gpu4 '$STARDUST_PUBLIC_HOST'"
+```
+
+Store the returned tunnel UUID as `CLOUDFLARE_TUNNEL_ID` in the ignored local `.env`. If the named tunnel already exists, reuse its UUID and do not create a duplicate.
+
+- [ ] **Step 4: Render and validate locally**
+
+```bash
+set -a
+. ./.env
+set +a
+node deploy/gpu4/render-config.js /private/tmp/stardust-gpu4-runtime
+node -e "JSON.parse(require('node:fs').readFileSync('/private/tmp/stardust-gpu4-runtime/xray.json'))"
+```
+
+Expected: renderer reports three files; JSON validation exits 0.
+
+- [ ] **Step 5: Back up remote configs before replacement**
+
+After authorization, create timestamped copies of the existing configs:
+
+```bash
+ssh stardust-gpu4-stardust 'backup_dir=/var/backups/stardust-proxy/$(date +%Y%m%d-%H%M%S); sudo install -d -m 700 "$backup_dir"; for file in /etc/xray/config.json /etc/caddy/Caddyfile /etc/cloudflared/config.yml; do if sudo test -f "$file"; then sudo cp -a "$file" "$backup_dir"/; fi; done; echo "$backup_dir"'
+```
+
+Record the returned backup directory. Do not delete old backups.
+
+- [ ] **Step 6: Deploy loopback services**
+
+Copy the runtime files and install them with service-readable ownership. Also install the named-tunnel credential created in the SSH user's home:
+
+```bash
+scp /private/tmp/stardust-gpu4-runtime/xray.json /private/tmp/stardust-gpu4-runtime/Caddyfile /private/tmp/stardust-gpu4-runtime/cloudflared.yml stardust-gpu4-stardust:/tmp/
+set -a
+. ./.env
+set +a
+ssh stardust-gpu4-stardust "sudo install -o root -g xray -m 640 /tmp/xray.json /etc/xray/config.json; sudo install -o root -g caddy -m 640 /tmp/Caddyfile /etc/caddy/Caddyfile; sudo install -o root -g cloudflared -m 640 /tmp/cloudflared.yml /etc/cloudflared/config.yml; sudo install -o root -g cloudflared -m 640 ~/.cloudflared/$CLOUDFLARE_TUNNEL_ID.json /etc/cloudflared/$CLOUDFLARE_TUNNEL_ID.json"
+```
+
+Then run:
+
+```bash
+sudo xray run -test -config /etc/xray/config.json
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo cloudflared tunnel ingress validate
+```
+
+Expected: all three validators succeed before any restart.
+
+- [ ] **Step 7: Restart and verify local listeners**
+
+Restart only Xray, Caddy, and cloudflared. Then run:
+
+```bash
+ssh stardust-gpu4-stardust 'sudo systemctl restart xray caddy cloudflared; sudo systemctl --no-pager --full status xray caddy cloudflared; sudo ss -lntp; curl --silent --show-error http://127.0.0.1:8080/ -o /dev/null -w "%{http_code}\n"'
+```
+
+Expected: services active; Xray listens only on `127.0.0.1:10000` and `127.0.0.1:10001`; Caddy only on `127.0.0.1:8080`; root path returns 404.
+
+- [ ] **Step 8: Verify Cloudflare edge behavior**
+
+```bash
+set -a
+. ./.env
+set +a
+curl --silent --show-error "https://$STARDUST_PUBLIC_HOST/" -o /dev/null -w '%{http_code}\n'
+```
+
+Expected: 404 from the ordinary catch-all, valid Cloudflare TLS, and no origin address in DNS or response headers.
+
+## Task 8: Deploy the protected gateway and generate artifacts
+
+**Files:** deployment environment only; `dist/` remains ignored
+
+- [ ] **Step 1: Configure gateway environment secrets**
+
+Set `SURGIO_GATEWAY_TOKEN`, `STARDUST_PUBLIC_HOST`, `STARDUST_PUBLIC_UUID`, `STARDUST_XHTTP_PATH`, `STARDUST_WS_PATH`, and `STARDUST_PRIVATE_SS_PASSWORD` in the existing Netlify/Vercel gateway environment. Do not place values in `vercel.json`, `netlify.toml`, GitHub workflow YAML, or repository files.
+
+- [ ] **Step 2: Deploy the existing gateway**
+
+Use the currently active hosting target from `urlBase`. Verify without authentication:
+
+```bash
+curl --silent --show-error -o /dev/null -w '%{http_code}\n' "https://surgio.netlify.app/get-artifact/stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml"
+```
+
+Expected: HTTP 401.
+
+Verify with the token without printing the response body:
+
+```bash
+curl --fail --silent --show-error \
+  -o /private/tmp/stardust-router.yaml \
+  "https://surgio.netlify.app/get-artifact/stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml?access_token=$SURGIO_GATEWAY_TOKEN"
+```
+
+Expected: HTTP success and a non-empty artifact.
+
+- [ ] **Step 3: Generate and inspect artifacts locally**
+
+```bash
+./update.sh
+rg -n '100\.93\.145\.69|interface-name:|tfo: true' dist/stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml
+rg -n 'network: xhttp|mode: packet-up|network: ws' dist/stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml
+```
+
+Expected: first `rg` has no matches; second finds both public transports.
+
+- [ ] **Step 4: Validate with Mihomo**
+
+```bash
+verge-mihomo -t -d /private/tmp/mihomo-check -f dist/stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml
+```
+
+Expected: configuration test succeeds. If only the router binary is authoritative, perform the same validation through Magic Catling before switching the active subscription.
+
+## Task 9: Cut over the router and verify end to end
+
+**Files:** Magic Catling subscription state; no repository files
+
+- [ ] **Step 1: Obtain authorization for router cutover and key rotation**
+
+State the exact new authenticated subscription URL, that Magic Catling will reload Mihomo, and that the old private Shadowsocks password will be invalidated after public connectivity succeeds.
+
+- [ ] **Step 2: Replace the router subscription**
+
+Configure Magic Catling to use the authenticated public artifact and reload it. Confirm Zashboard lists both `stardust-gpu4-cf-xhttp` and `stardust-gpu4-cf-ws`, but not `stardust-gpu4-ts`.
+
+- [ ] **Step 3: Test XHTTP first**
+
+Select the XHTTP node manually and test:
+
+```bash
+curl --fail --silent --show-error https://www.gstatic.com/generate_204 -o /dev/null
+curl --fail --silent --show-error https://chat.openai.com/cdn-cgi/trace -o /private/tmp/openai-trace.txt
+```
+
+Expected: transport test succeeds; application test returns through gpu4. Inspect Mihomo logs for absence of `protocol not available`, `unsupported network`, `no such device`, and TFO errors.
+
+- [ ] **Step 4: Test the WebSocket compatibility node**
+
+Select the WebSocket node manually and repeat the neutral transport test. Expected: success without changing the XHTTP node definition.
+
+- [ ] **Step 5: Verify active-probe behavior and origin hiding**
+
+From a device not using Tailscale, request the hostname root and five random paths. Expected: ordinary 404 responses. Confirm DNS returns Cloudflare addresses and a scan of the known gpu4 public address does not expose Xray, Caddy, or Shadowsocks public ports.
+
+- [ ] **Step 6: Rotate the old private Shadowsocks key**
+
+After both public transports pass, apply the new `STARDUST_PRIVATE_SS_PASSWORD` to the Tailscale-only service, restart only that service, and verify the private desktop artifact connects while the old key fails.
+
+- [ ] **Step 7: Retire the leaked public artifact**
+
+With explicit destructive-cloud authorization, remove or deny public access to the old OSS credential-bearing artifact. Confirm its old URL no longer returns configuration content. Do not delete public rule-only files used by `rule-providers`.
+
+- [ ] **Step 8: Run the complete regression suite**
+
+```bash
+npm test
+npm run lint
+./update.sh
+git diff --check
+git status --short
+```
+
+Expected: tests and lint pass, generation succeeds, no whitespace errors, and only intentional changes remain.
+
+- [ ] **Step 9: Commit documentation evidence**
+
+Update `README.md` with final non-secret hostname labels, validation commands, and service names, then commit without runtime credentials:
+
+```bash
+git add README.md
+git commit -m "docs: add Cloudflare proxy operations runbook"
+```
+
+## Completion criteria
+
+- Router artifact contains XHTTP and WebSocket Cloudflare nodes and no Tailscale address.
+- Private artifact additionally contains the Tailscale Shadowsocks node.
+- New credentials never appear in tracked files, command output, public OSS, or test fixtures.
+- gpu4 public DNS exposes only Cloudflare, and origin proxy listeners bind only to loopback or Tailscale.
+- Unknown public paths return ordinary 404.
+- XHTTP and WebSocket both pass from a non-Tailscale client.
+- Transport health checks no longer depend on OpenAI or Hulu availability.
+- Old Shadowsocks credentials are invalid and old credential-bearing OSS artifacts are no longer publicly readable.
