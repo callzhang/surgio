@@ -107,7 +107,17 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
       new RegExp(`${name} must be a non-root URL path`)
     );
   }
-  for (const host of ['https://edge.invalid', 'edge.invalid/path']) {
+  for (const host of [
+    'https://edge.invalid',
+    'edge.invalid/path',
+    'bad_host..invalid',
+    'bad..example',
+    '-bad.example',
+    'bad-.example',
+    `${'a'.repeat(64)}.example`,
+    '127.0.0.1',
+    'localhost',
+  ]) {
     assert.throws(
       () =>
         render(path.join(root, 'bad-host'), {
@@ -115,6 +125,31 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
           STARDUST_PUBLIC_HOST: host,
         }),
       /STARDUST_PUBLIC_HOST must be a hostname/
+    );
+  }
+  assert.doesNotThrow(() =>
+    render(path.join(root, 'valid-punycode-host'), {
+      ...ENV,
+      STARDUST_PUBLIC_HOST: 'xn--bcher-kva.example',
+      STARDUST_XHTTP_PATH: '/assets/0123abcdef',
+    })
+  );
+  for (const value of [
+    '/*',
+    '/assets/*',
+    '/assets?query=1',
+    '/assets#hash',
+    '/assets/token value',
+    '/assets/%2A',
+    '/assets//token',
+  ]) {
+    assert.throws(
+      () =>
+        render(path.join(root, 'bad-public-path'), {
+          ...ENV,
+          STARDUST_XHTTP_PATH: value,
+        }),
+      /STARDUST_XHTTP_PATH must be a non-root URL path/
     );
   }
   assert.throws(

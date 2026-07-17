@@ -1,7 +1,9 @@
 'use strict';
 
 const fs = require('node:fs');
+const { isIP } = require('node:net');
 const path = require('node:path');
+const { domainToASCII } = require('node:url');
 const { VlessNodeConfigValidator } = require('surgio/build/validators');
 
 function required(env, name) {
@@ -14,22 +16,69 @@ function required(env, name) {
 
 function hostname(env) {
   const value = required(env, 'STARDUST_PUBLIC_HOST');
-  let parsed;
-  try {
-    parsed = new URL(`https://${value}`);
-  } catch {
-    throw new Error('STARDUST_PUBLIC_HOST must be a hostname');
-  }
-  if (parsed.hostname !== value || parsed.pathname !== '/') {
+  const ascii = domainToASCII(value);
+  const labels = ascii.split('.');
+  const valid =
+    ascii === value &&
+    ascii.length <= 253 &&
+    isIP(ascii) === 0 &&
+    labels.length > 1 &&
+    labels.every(validDnsLabel);
+  if (!valid) {
     throw new Error('STARDUST_PUBLIC_HOST must be a hostname');
   }
   return value;
 }
 
+function validDnsLabel(label) {
+  return (
+    label.length > 0 &&
+    label.length <= 63 &&
+    label[0] !== '-' &&
+    label[label.length - 1] !== '-' &&
+    Array.from(label).every(character => {
+      const code = character.charCodeAt(0);
+      return (
+        isLowercaseAsciiLetter(code) || isAsciiDigit(code) || character === '-'
+      );
+    })
+  );
+}
+
+function isLowercaseAsciiLetter(code) {
+  return code >= 97 && code <= 122;
+}
+
+function isAsciiLetter(code) {
+  return isLowercaseAsciiLetter(code) || (code >= 65 && code <= 90);
+}
+
+function isAsciiDigit(code) {
+  return code >= 48 && code <= 57;
+}
+
 function publicPath(env, name) {
   const value = required(env, name);
-  const parsed = new URL(value, 'https://renderer.invalid');
-  if (value === '/' || parsed.pathname !== value) {
+  const segments = value.split('/');
+  const publicSegments = segments.slice(1);
+  const valid =
+    value !== '/' &&
+    segments[0] === '' &&
+    segments.length > 1 &&
+    publicSegments.every(
+      segment =>
+        segment.length > 0 &&
+        Array.from(segment).every(character => {
+          const code = character.charCodeAt(0);
+          return (
+            isAsciiLetter(code) ||
+            isAsciiDigit(code) ||
+            character === '-' ||
+            character === '_'
+          );
+        })
+    );
+  if (!valid) {
     throw new Error(`${name} must be a non-root URL path`);
   }
   return value;
