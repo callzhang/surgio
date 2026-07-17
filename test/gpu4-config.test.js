@@ -65,8 +65,16 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
 
   const caddy = contents.Caddyfile;
   assert.match(caddy, /bind 127\.0\.0\.1/);
-  assert.match(caddy, /handle_path \/xhttp-test\*/);
-  assert.match(caddy, /handle_path \/ws-test\*/);
+  assert.match(caddy, /^ {2}@xhttp path \/xhttp-test \/xhttp-test\/\*$/m);
+  assert.match(caddy, /^ {2}@ws path \/ws-test \/ws-test\/\*$/m);
+  assert.match(caddy, /^ {2}handle @xhttp \{$/m);
+  assert.match(caddy, /^ {2}handle @ws \{$/m);
+  assert.match(caddy, /^ {4}uri strip_prefix \/xhttp-test$/m);
+  assert.match(caddy, /^ {4}uri strip_prefix \/ws-test$/m);
+  assert.doesNotMatch(caddy, /handle_path \/xhttp-test\*/);
+  assert.doesNotMatch(caddy, /handle_path \/ws-test\*/);
+  assert.doesNotMatch(caddy, /@xhttp path[^\n]* \/xhttp-test\*(?:\s|$)/);
+  assert.doesNotMatch(caddy, /@ws path[^\n]* \/ws-test\*(?:\s|$)/);
   assert.match(caddy, /reverse_proxy 127\.0\.0\.1:10000/);
   assert.match(caddy, /reverse_proxy 127\.0\.0\.1:10001/);
   assert.equal((caddy.match(/flush_interval -1/g) || []).length, 2);
@@ -107,6 +115,24 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
       new RegExp(`${name} must be a non-root URL path`)
     );
   }
+  const duplicatePathOutput = path.join(root, 'duplicate-public-path');
+  assert.throws(
+    () =>
+      render(duplicatePathOutput, {
+        ...ENV,
+        STARDUST_WS_PATH: ENV.STARDUST_XHTTP_PATH,
+      }),
+    /STARDUST_XHTTP_PATH and STARDUST_WS_PATH must be distinct/
+  );
+  assert.equal(fs.existsSync(duplicatePathOutput), false);
+  assert.throws(
+    () =>
+      render(path.join(root, 'bad-public-uuid'), {
+        ...ENV,
+        STARDUST_PUBLIC_UUID: 'not-a-uuid',
+      }),
+    /STARDUST_PUBLIC_UUID must be a UUID/
+  );
   for (const host of [
     'https://edge.invalid',
     'edge.invalid/path',
@@ -152,12 +178,20 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
       /STARDUST_XHTTP_PATH must be a non-root URL path/
     );
   }
-  assert.throws(
-    () =>
-      render(path.join(root, 'bad-tunnel'), {
-        ...ENV,
-        CLOUDFLARE_TUNNEL_ID: `${ENV.CLOUDFLARE_TUNNEL_ID}\ninjected`,
-      }),
-    /CLOUDFLARE_TUNNEL_ID/
-  );
+  for (const value of [
+    '*',
+    '!foo',
+    "quote'value",
+    'not-a-uuid',
+    `${ENV.CLOUDFLARE_TUNNEL_ID}\ninjected`,
+  ]) {
+    assert.throws(
+      () =>
+        render(path.join(root, 'bad-tunnel'), {
+          ...ENV,
+          CLOUDFLARE_TUNNEL_ID: value,
+        }),
+      /CLOUDFLARE_TUNNEL_ID must be a UUID/
+    );
+  }
 });

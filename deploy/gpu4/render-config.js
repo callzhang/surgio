@@ -84,10 +84,21 @@ function publicPath(env, name) {
   return value;
 }
 
-function tunnelId(env) {
-  const value = required(env, 'CLOUDFLARE_TUNNEL_ID');
-  if (encodeURIComponent(value) !== value) {
-    throw new Error('CLOUDFLARE_TUNNEL_ID must be URL-safe');
+function uuid(env, name) {
+  const value = required(env, name);
+  try {
+    VlessNodeConfigValidator.parse({
+      type: 'vless',
+      nodeName: 'gpu4-render-validation',
+      hostname: 'renderer.invalid',
+      port: 443,
+      method: 'none',
+      uuid: value,
+      network: 'xhttp',
+      xhttpOpts: { path: '/' },
+    });
+  } catch {
+    throw new Error(`${name} must be a UUID`);
   }
   return value;
 }
@@ -99,21 +110,15 @@ function writePrivate(file, content) {
 
 function render(output, env) {
   const host = hostname(env);
-  const uuid = required(env, 'STARDUST_PUBLIC_UUID');
+  const publicUuid = uuid(env, 'STARDUST_PUBLIC_UUID');
   const xhttpPath = publicPath(env, 'STARDUST_XHTTP_PATH');
   const wsPath = publicPath(env, 'STARDUST_WS_PATH');
-  const tunnel = tunnelId(env);
-
-  VlessNodeConfigValidator.parse({
-    type: 'vless',
-    nodeName: 'gpu4-render-validation',
-    hostname: host,
-    port: 443,
-    method: 'none',
-    uuid,
-    network: 'xhttp',
-    xhttpOpts: { path: xhttpPath },
-  });
+  if (xhttpPath === wsPath) {
+    throw new Error(
+      'STARDUST_XHTTP_PATH and STARDUST_WS_PATH must be distinct'
+    );
+  }
+  const tunnel = uuid(env, 'CLOUDFLARE_TUNNEL_ID');
 
   const xray = {
     log: { loglevel: 'warning' },
@@ -124,7 +129,7 @@ function render(output, env) {
         port: 10000,
         protocol: 'vless',
         settings: {
-          clients: [{ id: uuid }],
+          clients: [{ id: publicUuid }],
           decryption: 'none',
         },
         streamSettings: {
@@ -138,7 +143,7 @@ function render(output, env) {
         port: 10001,
         protocol: 'vless',
         settings: {
-          clients: [{ id: uuid }],
+          clients: [{ id: publicUuid }],
           decryption: 'none',
         },
         streamSettings: {
@@ -161,13 +166,17 @@ function render(output, env) {
 :8080 {
   bind 127.0.0.1
 
-  handle_path ${xhttpPath}* {
+  @xhttp path ${xhttpPath} ${xhttpPath}/*
+  handle @xhttp {
+    uri strip_prefix ${xhttpPath}
     reverse_proxy 127.0.0.1:10000 {
       flush_interval -1
     }
   }
 
-  handle_path ${wsPath}* {
+  @ws path ${wsPath} ${wsPath}/*
+  handle @ws {
+    uri strip_prefix ${wsPath}
     reverse_proxy 127.0.0.1:10001 {
       flush_interval -1
     }
