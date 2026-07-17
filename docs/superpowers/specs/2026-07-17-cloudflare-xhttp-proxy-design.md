@@ -53,7 +53,7 @@ Tailscale 客户端
 ### Cloudflare 边缘与 Tunnel
 
 - 使用 Cloudflare 托管的域名和橙云代理主机名。
-- `cloudflared` 在 gpu4 上建立仅出站的 named tunnel。
+- `cloudflared` 在 gpu4 上以 remotely-managed connector token 建立仅出站的 named tunnel；ingress 和 WARP routing 配置保存在 Cloudflare API，不使用本地 Tunnel YAML 或 account certificate credentials JSON。
 - Tunnel 根据主机名和路径把请求直接送到 loopback 服务，避免经过 Workers。
 - 未匹配的路径返回正常网站内容或普通 404，不泄露 Xray、XHTTP、VLESS 或内部端口信息。
 - gpu4 防火墙不开放公共代理入站端口；公网只能看到 Cloudflare 边缘地址。
@@ -62,7 +62,7 @@ Tailscale 客户端
 ### gpu4 服务
 
 - 公共代理使用三个独立 unit：`stardust-xray.service`、`stardust-caddy.service` 和 `stardust-cloudflared.service`；它们统一以无登录权限的 `stardust-proxy` 账户运行，并只读取 `/etc/stardust-proxy`。
-- `stardust-cloudflared.service`：公共代理专属的 Cloudflare 连接器，仅建立出站连接；不得覆盖或重启 gpu4 已有且 active 的 `cloudflared.service`，因为现有 unit 可能承载其他 Tunnel。
+- `stardust-cloudflared.service`：公共代理专属的 Cloudflare 连接器，仅从 `/etc/stardust-proxy/cloudflared.token` 读取 remotely-managed Tunnel token 并建立出站连接；token 不得出现在命令行、`Environment=`、日志或 git 中。不得覆盖或重启 gpu4 已有且 active 的 `cloudflared.service`，因为现有 unit 可能承载其他 Tunnel。
 - Caddy 仅监听 `127.0.0.1:18080`，作为 Tunnel 的本地 HTTP origin；关闭 admin API 和配置持久化，因此不需要向无 home 的服务账户目录写入状态。只读预检确认 `127.0.0.1:8080` 已由现有 Open WebUI 占用，`18080` 实测空闲。
 - `xray-core`：提供两个仅监听 `127.0.0.1` 的 VLESS 入站，一个 XHTTP，一个 WebSocket。
 - 普通网站服务：处理根路径和所有未匹配路径。
@@ -120,7 +120,8 @@ Surgio 将节点拆成两个 provider：
 ### 配置验证
 
 - Xray 配置测试通过。
-- `cloudflared tunnel ingress validate` 通过。
+- Cloudflare configurations API 的 GET 结果与本地渲染的 `cloudflare-tunnel.json` payload 一致，并确认 WARP routing disabled。
+- `/etc/stardust-proxy/cloudflared.token` 存在、权限仅允许服务账户读取，且 systemd unit 使用 `--token-file`，不含 token 明文、`Environment=`、credentials JSON 或本地 Tunnel YAML。
 - Surgio lint 和 artifact 生成通过。
 - 生成的路由器 artifact 不包含 Tailscale IP、真实密钥、Tunnel token 或 `tfo: true`。
 - 私人 artifact 与公共 artifact 的 provider 边界符合设计。
@@ -144,13 +145,14 @@ Surgio 将节点拆成两个 provider：
 1. 确认 Cloudflare 域名、gpu4 操作系统和现有 Xray/cloudflared 状态。
 2. 验证 Magic Catling Mihomo binary 的 XHTTP 客户端能力。
 3. 生成并安全保存新的公共与私有凭据。
-4. 在 gpu4 创建专属 system user 和 `/etc/stardust-proxy`，安装三个 `stardust-*` unit 来承载 loopback Xray、Caddy origin 与 Tunnel，不复用既有服务。
-5. 创建 Cloudflare Tunnel、DNS 和路径分流。
-6. 从非 Tailscale 网络验证 XHTTP 与 WebSocket。
-7. 拆分 Surgio public/private provider 和 artifact。
-8. 修改健康检查并生成、lint、上传订阅。
-9. 路由器加载公共 artifact 后进行端到端验证。
-10. 轮换旧 Shadowsocks 密钥并确认公开 OSS 不再分发旧凭据。
+4. 使用本地 Wrangler OAuth 创建或复用 remotely-managed Cloudflare Tunnel，并在内存中调用 Cloudflare API 写入 ingress 配置、取得 connector token；不得把 OAuth token 或 Tunnel token 输出到 stdout。
+5. 在 gpu4 创建专属 system user 和 `/etc/stardust-proxy`，安装三个 `stardust-*` unit、六个非 secret 产物和本次运行临时生成的 token 文件来承载 loopback Xray、Caddy origin 与 Tunnel，不复用既有服务。
+6. 在 Cloudflare Dashboard 手工创建 DNS，或使用单独具备 DNS Edit 权限的 token：proxied CNAME `assets.morningstar.works` 指向 `b862eb5d-9147-44c9-92db-65c7cba0f8d7.cfargotunnel.com`。Wrangler OAuth 当前没有 DNS Records 权限；DNS 未验证前不得执行 edge test。
+7. 从非 Tailscale 网络验证 XHTTP 与 WebSocket。
+8. 拆分 Surgio public/private provider 和 artifact。
+9. 修改健康检查并生成、lint、上传订阅。
+10. 路由器加载公共 artifact 后进行端到端验证。
+11. 轮换旧 Shadowsocks 密钥并确认公开 OSS 不再分发旧凭据。
 
 ## 实施授权边界
 

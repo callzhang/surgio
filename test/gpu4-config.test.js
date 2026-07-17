@@ -30,14 +30,17 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
   const files = [
     'xray.json',
     'Caddyfile',
-    'cloudflared.yml',
+    'cloudflare-tunnel.json',
     'stardust-xray.service',
     'stardust-caddy.service',
     'stardust-cloudflared.service',
   ];
+  assert.deepEqual(fs.readdirSync(output).sort(), [...files].sort());
   const contents = Object.fromEntries(
     files.map(name => {
       const file = path.join(output, name);
+      assert.equal(fs.statSync(file).isFile(), true);
+      assert.ok(fs.statSync(file).size > 0);
       assert.equal(mode(file), 0o600);
       return [name, fs.readFileSync(file, 'utf8')];
     })
@@ -91,17 +94,20 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
   assert.match(caddy, /respond "Not Found" 404/);
   assert.doesNotMatch(caddy, /0\.0\.0\.0|100\.93\.145\.69/);
 
-  const cloudflared = contents['cloudflared.yml'];
-  assert.match(cloudflared, /tunnel: 22222222-2222-4222-8222-222222222222/);
-  assert.match(
-    cloudflared,
-    /credentials-file: \/etc\/stardust-proxy\/22222222-2222-4222-8222-222222222222\.json/
-  );
-  assert.match(cloudflared, /hostname: edge\.invalid/);
-  assert.match(cloudflared, /service: http:\/\/127\.0\.0\.1:18080/);
-  assert.match(cloudflared, /httpHostHeader: edge\.invalid/);
-  assert.match(cloudflared, /- service: http_status:404\s*$/);
-  assert.doesNotMatch(cloudflared, /0\.0\.0\.0/);
+  const tunnelConfiguration = JSON.parse(contents['cloudflare-tunnel.json']);
+  assert.deepEqual(tunnelConfiguration, {
+    config: {
+      ingress: [
+        {
+          hostname: 'edge.invalid',
+          service: 'http://127.0.0.1:18080',
+          originRequest: { httpHostHeader: 'edge.invalid' },
+        },
+        { service: 'http_status:404' },
+      ],
+      'warp-routing': { enabled: false },
+    },
+  });
 
   const units = {
     xray: contents['stardust-xray.service'],
@@ -118,8 +124,11 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
   );
   assert.match(
     units.cloudflared,
-    /^ExecStart=\/usr\/local\/bin\/cloudflared --no-autoupdate --config \/etc\/stardust-proxy\/cloudflared\.yml tunnel run$/m
+    /^ExecStart=\/usr\/local\/bin\/cloudflared --no-autoupdate tunnel run --token-file \/etc\/stardust-proxy\/cloudflared\.token$/m
   );
+  assert.doesNotMatch(units.cloudflared, /credentials-file|--config|\.json/);
+  assert.doesNotMatch(units.cloudflared, /^Environment=/m);
+  assert.doesNotMatch(units.cloudflared, /(?:^|\s)--token(?:=|\s)/m);
   for (const unit of Object.values(units)) {
     assert.match(unit, /^Wants=network-online\.target$/m);
     assert.match(unit, /^After=network-online\.target$/m);
@@ -137,6 +146,8 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
 
   for (const content of Object.values(contents)) {
     assert.doesNotMatch(content, /100\.93\.145\.69/);
+    assert.doesNotMatch(content, new RegExp(ENV.CLOUDFLARE_TUNNEL_ID));
+    assert.doesNotMatch(content, /credentials-file/);
   }
 
   for (const name of Object.keys(ENV)) {

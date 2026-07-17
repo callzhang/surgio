@@ -158,7 +158,7 @@ function render(output, env) {
       'STARDUST_XHTTP_PATH and STARDUST_WS_PATH must be disjoint'
     );
   }
-  const tunnel = uuid(env, 'CLOUDFLARE_TUNNEL_ID');
+  uuid(env, 'CLOUDFLARE_TUNNEL_ID');
 
   const xray = {
     log: { loglevel: 'warning' },
@@ -227,22 +227,28 @@ function render(output, env) {
 }
 `;
 
-  const cloudflared = `tunnel: ${tunnel}
-credentials-file: /etc/stardust-proxy/${tunnel}.json
-
-ingress:
-  - hostname: ${host}
-    service: http://127.0.0.1:18080
-    originRequest:
-      httpHostHeader: ${host}
-  - service: http_status:404
-`;
+  const tunnelConfiguration = {
+    config: {
+      ingress: [
+        {
+          hostname: host,
+          service: 'http://127.0.0.1:18080',
+          originRequest: { httpHostHeader: host },
+        },
+        { service: 'http_status:404' },
+      ],
+      'warp-routing': { enabled: false },
+    },
+  };
 
   fs.mkdirSync(output, { recursive: true, mode: 0o700 });
   fs.chmodSync(output, 0o700);
   writePrivate(path.join(output, 'xray.json'), `${JSON.stringify(xray, null, 2)}\n`);
   writePrivate(path.join(output, 'Caddyfile'), caddy);
-  writePrivate(path.join(output, 'cloudflared.yml'), cloudflared);
+  writePrivate(
+    path.join(output, 'cloudflare-tunnel.json'),
+    `${JSON.stringify(tunnelConfiguration, null, 2)}\n`
+  );
   writePrivate(
     path.join(output, 'stardust-xray.service'),
     systemdUnit(
@@ -261,7 +267,7 @@ ingress:
     path.join(output, 'stardust-cloudflared.service'),
     systemdUnit(
       'Stardust proxy Cloudflare Tunnel',
-      '/usr/local/bin/cloudflared --no-autoupdate --config /etc/stardust-proxy/cloudflared.yml tunnel run'
+      '/usr/local/bin/cloudflared --no-autoupdate tunnel run --token-file /etc/stardust-proxy/cloudflared.token'
     )
   );
 }
