@@ -26,6 +26,8 @@ jobs:
 
       - name: Test and generate Surgio artifacts
         env:
+          AK: ${{ secrets.AK }}
+          SK: ${{ secrets.SK }}
           SURGIO_GATEWAY_TOKEN: ${{ secrets.SURGIO_GATEWAY_TOKEN }}
           STARDUST_PUBLIC_HOST: ${{ secrets.STARDUST_PUBLIC_HOST }}
           STARDUST_PUBLIC_UUID: ${{ secrets.STARDUST_PUBLIC_UUID }}
@@ -45,3 +47,4 @@ jobs:
           npm test
           npm run lint
           npx surgio generate
+          npx surgio upload

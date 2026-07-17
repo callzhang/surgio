@@ -20,3 +20,5 @@ run_with_dotenv() {
 run_with_dotenv npm test
 run_with_dotenv npm run lint
 run_with_dotenv node "$SCRIPT_DIR/node_modules/surgio/bin/run" generate
+run_with_dotenv node "$SCRIPT_DIR/node_modules/surgio/bin/run" upload
+run_with_dotenv node "$SCRIPT_DIR/node_modules/vercel/dist/vc.js" --prod --yes

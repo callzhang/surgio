@@ -1,6 +1,5 @@
 {
   "version": 2,
-  "public": false,
   "builds": [
     { 
       "src": "/gateway.js",
@@ -9,6 +8,7 @@
         "includeFiles": [
           "provider/**",
           "template/**",
+          "lib/**",
           "node_modules/@surgio/gateway-frontend/**",
           "*.js",
           "*.json"

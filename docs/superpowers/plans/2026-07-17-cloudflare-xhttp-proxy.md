@@ -12,7 +12,7 @@
 
 ## File map
 
-- `provider/required-env.js`: validates deployment inputs with one stable error contract.
+- `lib/required-env.js`: validates deployment inputs outside the gateway-scanned provider directory.
 - `provider/stardust_public.js`: defines the Cloudflare XHTTP and WebSocket VLESS nodes.
 - `provider/stardust.js`: retains only the Tailscale Shadowsocks node and reads its rotated password from the environment.
 - `surgio.conf.js`: separates public/router and private/desktop artifacts and moves gateway authentication to an environment variable.
@@ -136,14 +136,14 @@ git commit -m "test: define public and private proxy boundaries"
 ## Task 2: Implement environment-backed public and private providers
 
 **Files:**
-- Create: `provider/required-env.js`
+- Create: `lib/required-env.js`
 - Create: `provider/stardust_public.js`
 - Modify: `provider/stardust.js`
 - Test: `test/stardust-providers.test.js`
 
 - [ ] **Step 1: Create the environment validator**
 
-Create `provider/required-env.js`:
+Create `lib/required-env.js`:
 
 ```js
 'use strict';
@@ -164,7 +164,7 @@ Create `provider/stardust_public.js`:
 ```js
 'use strict';
 
-const requiredEnv = require('./required-env');
+const requiredEnv = require('../lib/required-env');
 
 const hostname = requiredEnv('STARDUST_PUBLIC_HOST');
 const uuid = requiredEnv('STARDUST_PUBLIC_UUID');
@@ -219,7 +219,7 @@ Change `provider/stardust.js` so the password is loaded from the environment and
 ```js
 'use strict';
 
-const requiredEnv = require('./required-env');
+const requiredEnv = require('../lib/required-env');
 
 module.exports = {
   type: 'custom',
@@ -251,7 +251,7 @@ Expected: public and private node tests PASS; artifact separation still FAILS.
 - [ ] **Step 5: Commit provider implementation**
 
 ```bash
-git add provider/required-env.js provider/stardust_public.js provider/stardust.js
+git add lib/required-env.js provider/stardust_public.js provider/stardust.js
 git commit -m "feat: add environment-backed Cloudflare proxy nodes"
 ```
 
@@ -289,7 +289,7 @@ Change `web3.yaml` to use `stardust_public`. Change gateway authentication to:
 ```js
 gateway: {
   auth: true,
-  accessToken: require('./provider/required-env')('SURGIO_GATEWAY_TOKEN'),
+  accessToken: require('./lib/required-env')('SURGIO_GATEWAY_TOKEN'),
   useCacheOnError: true,
 },
 ```

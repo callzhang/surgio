@@ -8,6 +8,8 @@ const path = require('node:path');
 const test = require('node:test');
 
 const EXPECTED_ENV_NAMES = [
+  'AK',
+  'SK',
   'SURGIO_GATEWAY_TOKEN',
   'STARDUST_PUBLIC_HOST',
   'STARDUST_PUBLIC_UUID',
@@ -44,16 +46,13 @@ const CREDENTIAL_LOGGING =
   /Debug environment variables|echo[^\n]*(?:\$\{#|\b(?:AK|SK|SURGIO_GATEWAY_TOKEN|STARDUST_PRIVATE_SS_PASSWORD|[A-Z0-9_]+_SUBSCRIPTION_URL)\b)|(?:credential|凭据).*length/i;
 
 function trackedFiles() {
-  return execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
+  return execFileSync(
+    'git',
+    ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    { encoding: 'utf8' }
+  )
     .split('\0')
-    .filter(Boolean);
-}
-
-function isCommandOrConfigSurface(file) {
-  if (!/\.(?:js|json|sh|ya?ml|toml)$/.test(file)) return false;
-  if (/^(?:node_modules|dist|docs?|plans?|specs?)\//.test(file)) return false;
-  if (file.startsWith('test/') || /\.test\.js$/.test(file)) return false;
-  return true;
+    .filter(file => file && fs.existsSync(file));
 }
 
 function createUpdateFixture(t) {
@@ -63,6 +62,7 @@ function createUpdateFixture(t) {
   const binDirectory = path.join(directory, 'bin');
   const dotenvDirectory = path.join(directory, 'node_modules', 'dotenv');
   const surgioBinDirectory = path.join(directory, 'node_modules', 'surgio', 'bin');
+  const vercelBinDirectory = path.join(directory, 'node_modules', 'vercel', 'dist');
   const callsFile = path.join(directory, 'calls.log');
   const specialValue = 'ampersand& space # hash $ dollar';
   const secret = 'fixture-secret& # $ value';
@@ -70,6 +70,7 @@ function createUpdateFixture(t) {
   fs.mkdirSync(binDirectory, { recursive: true });
   fs.mkdirSync(path.dirname(dotenvDirectory), { recursive: true });
   fs.mkdirSync(surgioBinDirectory, { recursive: true });
+  fs.mkdirSync(vercelBinDirectory, { recursive: true });
   fs.copyFileSync('update.sh', path.join(directory, 'update.sh'));
   fs.symlinkSync(path.resolve('node_modules/dotenv'), dotenvDirectory, 'dir');
   fs.writeFileSync(
@@ -93,6 +94,9 @@ if (process.env.FAIL_FIRST_COMMAND === 'true' && command === 'test') {
   fs.writeFileSync(path.join(surgioBinDirectory, 'run'), verifier, {
     mode: 0o755,
   });
+  fs.writeFileSync(path.join(vercelBinDirectory, 'vc.js'), verifier, {
+    mode: 0o755,
+  });
 
   return { directory, binDirectory, callsFile, secret };
 }
@@ -112,21 +116,13 @@ function updateFixtureEnv(fixture, overrides = {}) {
   return env;
 }
 
-test('repository protects credential-bearing subscription artifacts', () => {
+test('repository protects credentials while allowing private OSS uploads', () => {
   const tracked = trackedFiles();
   const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
   assert.equal(
     packageJson.scripts.update,
-    'npm test && npm run lint && surgio generate'
+    'npm test && npm run lint && surgio generate && surgio upload && vercel --prod --yes'
   );
-
-  for (const file of tracked.filter(isCommandOrConfigSurface)) {
-    assert.doesNotMatch(
-      fs.readFileSync(file, 'utf8'),
-      UPLOAD_COMMAND,
-      `${file} must not execute credential-artifact uploads`
-    );
-  }
 
   const providerFiles = tracked.filter(file => /^provider\/[^/]+\.js$/.test(file));
   for (const file of providerFiles) {
@@ -148,11 +144,15 @@ test('repository protects credential-bearing subscription artifacts', () => {
 
   const workflow = fs.readFileSync('.github/workflows/generate.yml', 'utf8');
   const updateScript = fs.readFileSync('update.sh', 'utf8');
+  assert.match(
+    workflow,
+    UPLOAD_COMMAND,
+    '.github/workflows/generate.yml must upload artifacts to private OSS'
+  );
   for (const [file, content] of [
     ['.github/workflows/generate.yml', workflow],
     ['update.sh', updateScript],
   ]) {
-    assert.doesNotMatch(content, UPLOAD_COMMAND, `${file} must not upload artifacts`);
     assert.doesNotMatch(
       content,
       CREDENTIAL_LOGGING,
@@ -183,11 +183,21 @@ test('repository protects credential-bearing subscription artifacts', () => {
     updateScript,
     /node "\$SCRIPT_DIR\/node_modules\/surgio\/bin\/run" generate/
   );
+  assert.match(
+    updateScript,
+    /node "\$SCRIPT_DIR\/node_modules\/surgio\/bin\/run" upload/
+  );
+  assert.match(
+    updateScript,
+    /node "\$SCRIPT_DIR\/node_modules\/vercel\/dist\/vc\.js" --prod --yes/
+  );
   assert.match(updateScript, /^cd "\$SCRIPT_DIR"$/m);
 
   const config = fs.readFileSync('surgio.conf.js', 'utf8');
-  assert.doesNotMatch(config, /^\s{2}upload:\s*{/m);
-  assert.doesNotMatch(config, /^\s*bucket:\s*/m);
+  assert.match(config, /^\s{2}upload:\s*{/m);
+  assert.match(config, /^\s{4}bucket:\s*'stardust-public',/m);
+  assert.match(config, /accessKeyId:\s*requiredEnv\('AK'\)/);
+  assert.match(config, /accessKeySecret:\s*requiredEnv\('SK'\)/);
 
   const entries = fs
     .readFileSync('.env.example', 'utf8')
@@ -229,7 +239,7 @@ test('update script gives dotenv values precedence without exposing them', t => 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(
     fs.readFileSync(fixture.callsFile, 'utf8'),
-    'test\nrun lint\ngenerate\n'
+    'test\nrun lint\ngenerate\nupload\n--prod --yes\n'
   );
   const output = `${result.stdout}${result.stderr}`;
   assert.equal(output.includes(fixture.secret), false);

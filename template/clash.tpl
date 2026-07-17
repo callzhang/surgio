@@ -1,5 +1,6 @@
 # {{ downloadUrl }}
 
+{% if not customParams.merlinclash %}
 # Port of HTTP(S) proxy server on the local end
 port: 7890
 
@@ -198,6 +199,7 @@ dns:
     '+.openai.com': '8.8.8.8'
     '+.bing.com': '8.8.8.8'
 {% endif %}
+{% endif %}
 
 #-------------------#
 
@@ -312,19 +314,6 @@ rule-providers: # ClashX Premium features
     url: "http://stardust-public.oss-cn-hangzhou.aliyuncs.com/%E7%A7%91%E5%AD%A6%E4%B8%8A%E7%BD%91/rss/us_rules.yaml"
     interval: 3600
     path: ./ruleset/us_rules.yaml
-  gfwlist:
-    behavior: "classical"
-    type: http
-    format: text
-    url: https://1521335688226052.cn-hongkong.fc.aliyuncs.com/2016-08-15/proxy/tools/gfwlist/
-    interval: 3600000
-    path: ./ruleset/gfwlist.txt
-  reject:
-    type: http
-    behavior: domain
-    url: "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt"
-    path: ./ruleset/reject.yaml
-    interval: 86400
   private:
     type: http
     behavior: domain

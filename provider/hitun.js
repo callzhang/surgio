@@ -1,5 +1,5 @@
 'use strict';
-const requiredEnv = require('./required-env');
+const requiredEnv = require('../lib/required-env');
 const { utils } = require('surgio');
 
 module.exports = {

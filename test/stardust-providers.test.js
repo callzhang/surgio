@@ -6,12 +6,20 @@ const test = require('node:test');
 const { getClashNodes } = require('surgio/build/utils/clash');
 
 const ENV = {
+  AK: 'test-only-access-key-id',
+  SK: 'test-only-access-key-secret',
   STARDUST_PUBLIC_HOST: 'edge.invalid',
   STARDUST_PUBLIC_UUID: '11111111-1111-4111-8111-111111111111',
   STARDUST_XHTTP_PATH: '/xhttp-test',
   STARDUST_WS_PATH: '/ws-test',
   STARDUST_PRIVATE_SS_PASSWORD: 'test-only-password',
+  HAILONG_SUBSCRIPTION_URL: 'https://subscription.invalid/hailong',
+  ECYDY_SUBSCRIPTION_URL: 'https://subscription.invalid/ecydy',
+  IKUUU_SUBSCRIPTION_URL: 'https://subscription.invalid/ikuuu',
   HAILONG2_SUBSCRIPTION_URL: 'https://subscription.invalid/test',
+  HITUN_SUBSCRIPTION_URL: 'https://subscription.invalid/hitun',
+  LIANGXIN_SUBSCRIPTION_URL: 'https://subscription.invalid/liangxin',
+  NO626_SUBSCRIPTION_URL: 'https://subscription.invalid/no626',
   SURGIO_GATEWAY_TOKEN: 'test-only-gateway-token',
 };
 
@@ -82,22 +90,29 @@ test('private provider emits only the Tailscale Shadowsocks node', () => {
 
 test('artifacts use the expected public and private providers', () => {
   const config = load('../surgio.conf');
-  const router = config.artifacts.find(
+  const publicProfile = config.artifacts.find(
     item => item.name === 'stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml'
+  );
+  const router = config.artifacts.find(
+    item => item.name === 'stardust_router_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml'
   );
   const desktop = config.artifacts.find(
     item => item.name === 'stardust_private_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml'
   );
   const web3 = config.artifacts.find(item => item.name === 'web3.yaml');
 
+  assert.ok(publicProfile);
   assert.ok(router);
   assert.ok(desktop);
   assert.ok(web3);
+  assert.equal(publicProfile.provider, 'stardust_public');
   assert.equal(router.provider, 'stardust_public');
   assert.deepEqual(
     router.combineProviders,
     ['hailong', 'ecydy', 'ikuuu', 'hailong2']
   );
+  assert.equal(router.customParams.merlinclash, true);
+  assert.equal(router.customParams.dns, false);
   assert.equal(desktop.provider, 'stardust_public');
   assert.deepEqual(
     desktop.combineProviders,
@@ -107,7 +122,7 @@ test('artifacts use the expected public and private providers', () => {
   assert.deepEqual(web3.combineProviders, ['hailong', 'ecydy']);
 
   const referencedProviders = new Set(
-    [router, desktop, web3].flatMap(
+    [publicProfile, router, desktop, web3].flatMap(
       artifact => [artifact.provider, ...artifact.combineProviders]
     )
   );
@@ -118,8 +133,17 @@ test('artifacts use the expected public and private providers', () => {
   assert.equal(config.gateway.accessToken, ENV.SURGIO_GATEWAY_TOKEN);
 });
 
+test('artifact download URLs use the Vercel production gateway', () => {
+  const config = load('../surgio.conf');
+
+  assert.equal(
+    config.urlBase,
+    'https://surgio-sandy.vercel.app/get-artifact/'
+  );
+});
+
 test('requiredEnv rejects absent and empty values with the variable name', () => {
-  const requiredEnv = require('../provider/required-env');
+  const requiredEnv = require('../lib/required-env');
   const name = 'REQUIRED_ENV_TEST_VALUE';
   const original = process.env[name];
 
@@ -141,6 +165,28 @@ test('requiredEnv rejects absent and empty values with the variable name', () =>
   }
 });
 
+test('provider directory contains only gateway-loadable provider configs', () => {
+  Object.assign(process.env, ENV);
+  const files = fs
+    .readdirSync('provider')
+    .filter(file => file.endsWith('.js'))
+    .sort();
+
+  for (const file of files) {
+    const provider = load(`../provider/${file}`);
+    assert.equal(
+      typeof provider,
+      'object',
+      `${file} is scanned as a provider by @surgio/gateway`
+    );
+    assert.equal(
+      typeof provider.type,
+      'string',
+      `${file} must export a provider type`
+    );
+  }
+});
+
 test('transport health checks do not depend on region-specific sites', () => {
   const clash = fs.readFileSync('template/clash.tpl', 'utf8');
   for (const group of ['🌐 AI', '🇺🇸 US']) {
@@ -159,4 +205,23 @@ test('transport health checks do not depend on region-specific sites', () => {
     const content = fs.readFileSync(file, 'utf8');
     assert.doesNotMatch(content, /url:\s+https:\/\/(?:chat\.openai\.com|www\.hulu\.com)/);
   }
+});
+
+test('clash template does not initialize unused rule providers', () => {
+  const template = fs.readFileSync('template/clash.tpl', 'utf8');
+  const providerBlock = template.match(
+    /\nrule-providers:[\s\S]*?\n\nrules:/
+  );
+
+  assert.ok(providerBlock, 'rule-providers block is missing');
+
+  const defined = [
+    ...providerBlock[0].matchAll(/^ {2}([a-zA-Z0-9_-]+):\s*$/gm),
+  ].map(match => match[1]);
+  const referenced = new Set(
+    [...template.matchAll(/^- RULE-SET,([^,]+),/gm)].map(match => match[1])
+  );
+  const unused = defined.filter(name => !referenced.has(name));
+
+  assert.deepEqual(unused, []);
 });

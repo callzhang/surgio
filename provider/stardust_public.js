@@ -1,6 +1,6 @@
 'use strict';
 
-const requiredEnv = require('./required-env');
+const requiredEnv = require('../lib/required-env');
 
 const hostname = requiredEnv('STARDUST_PUBLIC_HOST');
 const uuid = requiredEnv('STARDUST_PUBLIC_UUID');

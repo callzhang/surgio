@@ -1,6 +1,7 @@
 'use strict';
 
 const { utils } = require('surgio');
+const requiredEnv = require('./lib/required-env');
 
 
 // const uuid = require('crypto').randomUUID();
@@ -60,6 +61,16 @@ module.exports = {
       }
     },
     {
+      name: `stardust_router_${uuid}.yaml`,
+      template: 'clash',
+      provider: 'stardust_public',
+      combineProviders: ['hailong', 'ecydy', 'ikuuu', 'hailong2'],
+      customParams: {
+        dns: false,
+        merlinclash: true,
+      }
+    },
+    {
       name: `stardust_private_${uuid}.yaml`,
       template: 'clash',
       provider: 'stardust_public',
@@ -85,8 +96,7 @@ module.exports = {
    * 订阅地址的前缀部分，以 / 结尾
    * 例如阿里云 OSS 的访问地址 https://xxx.oss-cn-hangzhou.aliyuncs.com/
    */
-  // urlBase: 'https://surgio-sandy.vercel.app/get-artifact/',
-  urlBase: 'https://surgio.netlify.app/get-artifact/',
+  urlBase: 'https://surgio-sandy.vercel.app/get-artifact/',
   surgeConfig: {
     v2ray: 'native',
   },
@@ -95,12 +105,19 @@ module.exports = {
     shadowsocksr: '/usr/local/bin/ssr-local',
     v2ray: '/usr/local/bin/v2ray',
   },
+  upload: {
+    prefix: '/科学上网/rss/',
+    bucket: 'stardust-public',
+    region: 'oss-cn-hangzhou',
+    accessKeyId: requiredEnv('AK'),
+    accessKeySecret: requiredEnv('SK'),
+  },
   // 非常有限的报错信息收集
   analytics: true,
   // 接口鉴权
   gateway: {
     auth: true,
-    accessToken: require('./provider/required-env')('SURGIO_GATEWAY_TOKEN'),
+    accessToken: requiredEnv('SURGIO_GATEWAY_TOKEN'),
     useCacheOnError: true,//是否在 Artifact 生成错误时使用缓存（上一次正确请求的结果）。如果 Artifact 中的某个 Provider 经常请求错误则建议开启这个选项，可以避免 Clash 等客户端在配置文件请求报错的时候崩溃。
   },
 };

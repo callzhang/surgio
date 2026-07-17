@@ -1,6 +1,6 @@
 'use strict';
 
-const requiredEnv = require('./required-env');
+const requiredEnv = require('../lib/required-env');
 
 module.exports = {
   type: 'custom',

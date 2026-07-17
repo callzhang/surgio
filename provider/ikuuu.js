@@ -1,5 +1,5 @@
 'use strict';
-const requiredEnv = require('./required-env');
+const requiredEnv = require('../lib/required-env');
 const { utils } = require('surgio');
 
 // Subscription URL is provided via IKUUU_SUBSCRIPTION_URL.
