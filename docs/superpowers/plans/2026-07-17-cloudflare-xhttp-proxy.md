@@ -19,8 +19,8 @@
 - `template/clash.tpl`: uses transport reachability rather than OpenAI/Hulu availability for node health.
 - `template/clash_web3.tpl`: receives the same neutral health-check behavior where applicable.
 - `test/stardust-providers.test.js`: verifies provider schema, secret boundaries, transport settings, and artifact separation.
-- `test/gpu4-config.test.js`: verifies generated gpu4 runtime files bind only to loopback and route unknown paths to 404.
-- `deploy/gpu4/render-config.js`: renders secret-bearing Xray, Caddy, and cloudflared runtime files outside the repository.
+- `test/gpu4-config.test.js`: verifies generated gpu4 runtime files bind only to loopback, route unknown paths to 404, and use isolated hardened systemd units.
+- `deploy/gpu4/render-config.js`: renders secret-bearing Xray, Caddy, and cloudflared runtime files plus three isolated `stardust-*` systemd units outside the repository.
 - `.env.example`: documents required variable names without values.
 - `.github/workflows/generate.yml`: tests generation but no longer uploads credential-bearing artifacts to public OSS.
 - `README.md`: documents public/private subscriptions, deployment inputs, validation, and rotation.
@@ -603,7 +603,7 @@ function render(output, env) {
 `;
 
   const cloudflared = `tunnel: ${tunnelId}
-credentials-file: /etc/cloudflared/${tunnelId}.json
+credentials-file: /etc/stardust-proxy/${tunnelId}.json
 ingress:
   - hostname: ${host}
     service: http://127.0.0.1:18080
@@ -624,7 +624,7 @@ if (require.main === module) {
     throw new Error('output directory is required');
   }
   render(output, process.env);
-  process.stdout.write('Rendered 3 runtime files\n');
+  process.stdout.write('Rendered 6 runtime files\n');
 }
 
 module.exports = { render };
@@ -636,7 +636,7 @@ The CLI contract is:
 node deploy/gpu4/render-config.js /private/tmp/stardust-gpu4-runtime
 ```
 
-Expected stdout: `Rendered 3 runtime files` and no secret values.
+Expected stdout: `Rendered 6 runtime files` and no secret values. The six files are the three runtime configs and `stardust-xray.service`, `stardust-caddy.service`, and `stardust-cloudflared.service`; every file has mode `0600` and the output directory has mode `0700`.
 
 - [ ] **Step 4: Run tests and inspect rendered bindings**
 
@@ -687,7 +687,7 @@ Run after authorization:
 ssh stardust-gpu4-stardust 'uname -a; command -v xray; command -v caddy; command -v cloudflared; systemctl is-active xray caddy cloudflared 2>/dev/null || true; systemctl cat xray caddy cloudflared 2>/dev/null || true; ss -lntup; cloudflared tunnel list --output json 2>/dev/null || true'
 ```
 
-Expected: Linux host details plus an explicit inventory and service users. The standard deployment below requires systemd groups `xray`, `caddy`, and `cloudflared`. If systemd, a required binary, or those service identities are unavailable, stop before mutation and revise the deployment commands for the observed OS; do not install packages by assumption.
+Expected: Linux host details plus an explicit inventory of listeners and existing services. The preflight found an active existing `cloudflared.service` and Open WebUI on port `8080`; both are out of scope for the proxy deployment. If systemd or a required binary is unavailable, stop before mutation and revise the deployment commands for the observed OS; do not install packages by assumption and do not publish an unverified version or checksum.
 
 - [ ] **Step 4: Confirm the exact Mihomo XHTTP schema locally**
 
@@ -709,9 +709,9 @@ Expected: `network: "xhttp"`, `xhttp-opts.mode: "packet-up"`, TLS, SNI, and no T
 - Local runtime: `/private/tmp/stardust-gpu4-runtime/xray.json`
 - Local runtime: `/private/tmp/stardust-gpu4-runtime/Caddyfile`
 - Local runtime: `/private/tmp/stardust-gpu4-runtime/cloudflared.yml`
-- Remote: `/etc/xray/config.json`
-- Remote: `/etc/caddy/Caddyfile`
-- Remote: `/etc/cloudflared/config.yml`
+- Local runtime: `/private/tmp/stardust-gpu4-runtime/stardust-{xray,caddy,cloudflared}.service`
+- Remote config: `/etc/stardust-proxy/`
+- Remote units: `/etc/systemd/system/stardust-{xray,caddy,cloudflared}.service`
 
 - [ ] **Step 1: Generate new credentials without printing them**
 
@@ -725,7 +725,7 @@ Expected: exit 0 and no stdout. Do not reuse any value already present in git hi
 
 - [ ] **Step 2: Obtain authorization for the exact external changes**
 
-List these actions before execution: copy runtime files to gpu4, install or update Xray/Caddy/cloudflared only if Task 6 proves necessary, replace their configs, create/route one named Cloudflare tunnel, restart those three services, rotate the private Shadowsocks key, and later replace the router subscription.
+List these actions before execution: create the `stardust-proxy` system account and dedicated config directory, install verified binaries under `/usr/local/bin` only if Task 6 proves necessary, create or route one named Cloudflare tunnel, install six rendered files plus the tunnel credential, enable/restart only the three `stardust-*` services, rotate the private Shadowsocks key, and later replace the router subscription. Explicitly state that `llm-open-webui.service`, the active existing `cloudflared.service`, and any existing Xray/Caddy units will not be modified or restarted.
 
 - [ ] **Step 3: Select or create the named tunnel**
 
@@ -757,49 +757,47 @@ node deploy/gpu4/render-config.js /private/tmp/stardust-gpu4-runtime
 node -e "JSON.parse(require('node:fs').readFileSync('/private/tmp/stardust-gpu4-runtime/xray.json'))"
 ```
 
-Expected: renderer reports three files; JSON validation exits 0.
+Expected: renderer reports six files; JSON validation exits 0. Do not include unverified download versions or checksums in the deployment commands.
 
-- [ ] **Step 5: Back up remote configs before replacement**
+- [ ] **Step 5: Create the isolated service identity and back up its directory**
 
-After authorization, create timestamped copies of the existing configs:
+After authorization, create the non-login service account and dedicated paths. If the dedicated config directory already exists, back up only that directory before replacement:
 
 ```bash
-ssh stardust-gpu4-stardust 'backup_dir=/var/backups/stardust-proxy/$(date +%Y%m%d-%H%M%S); sudo install -d -m 700 "$backup_dir"; for file in /etc/xray/config.json /etc/caddy/Caddyfile /etc/cloudflared/config.yml; do if sudo test -f "$file"; then sudo cp -a "$file" "$backup_dir"/; fi; done; echo "$backup_dir"'
+ssh stardust-gpu4-stardust 'getent group stardust-proxy >/dev/null || sudo groupadd --system stardust-proxy; id stardust-proxy >/dev/null 2>&1 || sudo useradd --system --gid stardust-proxy --home-dir /nonexistent --shell /usr/sbin/nologin stardust-proxy; if sudo test -d /etc/stardust-proxy; then backup_dir=/var/backups/stardust-proxy/$(date +%Y%m%d-%H%M%S); sudo install -d -m 700 "$backup_dir"; sudo cp -a /etc/stardust-proxy "$backup_dir"/; echo "$backup_dir"; fi; sudo install -d -o stardust-proxy -g stardust-proxy -m 700 /etc/stardust-proxy'
 ```
 
-Record the returned backup directory. Do not delete old backups.
+Record any returned backup directory. Do not back up, replace, or delete `/etc/cloudflared/config.yml` or other services' configuration.
 
-- [ ] **Step 6: Deploy loopback services**
+- [ ] **Step 6: Install the isolated configs and units**
 
-Copy the runtime files and install them with service-readable ownership. Also install the named-tunnel credential created in the SSH user's home:
+Copy all six runtime files and install them under the dedicated config directory and isolated unit names. Also install the named-tunnel credential created in the SSH user's home:
 
 ```bash
-scp /private/tmp/stardust-gpu4-runtime/xray.json /private/tmp/stardust-gpu4-runtime/Caddyfile /private/tmp/stardust-gpu4-runtime/cloudflared.yml stardust-gpu4-stardust:/tmp/
+scp /private/tmp/stardust-gpu4-runtime/xray.json /private/tmp/stardust-gpu4-runtime/Caddyfile /private/tmp/stardust-gpu4-runtime/cloudflared.yml /private/tmp/stardust-gpu4-runtime/stardust-xray.service /private/tmp/stardust-gpu4-runtime/stardust-caddy.service /private/tmp/stardust-gpu4-runtime/stardust-cloudflared.service stardust-gpu4-stardust:/tmp/
 set -a
 . ./.env
 set +a
-ssh stardust-gpu4-stardust "sudo install -o root -g xray -m 640 /tmp/xray.json /etc/xray/config.json; sudo install -o root -g caddy -m 640 /tmp/Caddyfile /etc/caddy/Caddyfile; sudo install -o root -g cloudflared -m 640 /tmp/cloudflared.yml /etc/cloudflared/config.yml; sudo install -o root -g cloudflared -m 640 ~/.cloudflared/$CLOUDFLARE_TUNNEL_ID.json /etc/cloudflared/$CLOUDFLARE_TUNNEL_ID.json"
+ssh stardust-gpu4-stardust "sudo install -o stardust-proxy -g stardust-proxy -m 600 /tmp/xray.json /etc/stardust-proxy/xray.json; sudo install -o stardust-proxy -g stardust-proxy -m 600 /tmp/Caddyfile /etc/stardust-proxy/Caddyfile; sudo install -o stardust-proxy -g stardust-proxy -m 600 /tmp/cloudflared.yml /etc/stardust-proxy/cloudflared.yml; sudo install -o stardust-proxy -g stardust-proxy -m 600 ~/.cloudflared/$CLOUDFLARE_TUNNEL_ID.json /etc/stardust-proxy/$CLOUDFLARE_TUNNEL_ID.json; sudo install -o root -g root -m 600 /tmp/stardust-xray.service /etc/systemd/system/stardust-xray.service; sudo install -o root -g root -m 600 /tmp/stardust-caddy.service /etc/systemd/system/stardust-caddy.service; sudo install -o root -g root -m 600 /tmp/stardust-cloudflared.service /etc/systemd/system/stardust-cloudflared.service"
 ```
 
-Then run:
+Validate the installed configs using the same fixed binary paths used by the units, without starting any service:
 
 ```bash
-sudo xray run -test -config /etc/xray/config.json
-sudo caddy validate --config /etc/caddy/Caddyfile
-sudo cloudflared tunnel ingress validate
+ssh stardust-gpu4-stardust 'sudo -u stardust-proxy /usr/local/bin/xray run -test -config /etc/stardust-proxy/xray.json; sudo -u stardust-proxy /usr/local/bin/caddy validate --config /etc/stardust-proxy/Caddyfile --adapter caddyfile; sudo -u stardust-proxy /usr/local/bin/cloudflared --config /etc/stardust-proxy/cloudflared.yml tunnel ingress validate; sudo systemd-analyze verify /etc/systemd/system/stardust-xray.service /etc/systemd/system/stardust-caddy.service /etc/systemd/system/stardust-cloudflared.service'
 ```
 
 Expected: all three validators succeed before any restart.
 
-- [ ] **Step 7: Restart and verify local listeners**
+- [ ] **Step 7: Enable only the isolated services and verify local listeners**
 
-Restart only Xray, Caddy, and cloudflared. Then run:
+Reload systemd and enable/restart only the three `stardust-*` units. Then verify their listeners and the untouched existing services:
 
 ```bash
-ssh stardust-gpu4-stardust 'sudo systemctl restart xray caddy cloudflared; sudo systemctl --no-pager --full status xray caddy cloudflared; sudo ss -lntp; curl --silent --show-error http://127.0.0.1:18080/ -o /dev/null -w "%{http_code}\n"'
+ssh stardust-gpu4-stardust 'sudo systemctl daemon-reload; sudo systemctl enable --now stardust-xray.service stardust-caddy.service stardust-cloudflared.service; sudo systemctl --no-pager --full status stardust-xray.service stardust-caddy.service stardust-cloudflared.service; systemctl is-active cloudflared.service llm-open-webui.service; sudo ss -lntp; curl --silent --show-error http://127.0.0.1:18080/ -o /dev/null -w "%{http_code}\n"'
 ```
 
-Expected: services active; Xray listens only on `127.0.0.1:10000` and `127.0.0.1:10001`; Caddy only on `127.0.0.1:18080`; root path returns 404. Port `8080` remains assigned to the existing Open WebUI service; the read-only preflight confirmed `18080` was free for this origin.
+Expected: the three `stardust-*` services are active; Xray listens only on `127.0.0.1:10000` and `127.0.0.1:10001`; Caddy only on `127.0.0.1:18080`; root path returns 404. Existing `cloudflared.service` remains active and unchanged, and port `8080` remains assigned to `llm-open-webui.service`. Do not run `restart`, `stop`, `disable`, or `enable` against either existing service.
 
 - [ ] **Step 8: Verify Cloudflare edge behavior**
 

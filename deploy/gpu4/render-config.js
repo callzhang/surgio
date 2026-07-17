@@ -116,6 +116,38 @@ function pathsOverlap(first, second) {
   );
 }
 
+function systemdUnit(description, execStart) {
+  return `[Unit]
+Description=${description}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=stardust-proxy
+Group=stardust-proxy
+ExecStart=${execStart}
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
+`;
+}
+
 function render(output, env) {
   const host = hostname(env);
   const publicUuid = uuid(env, 'STARDUST_PUBLIC_UUID');
@@ -195,7 +227,7 @@ function render(output, env) {
 `;
 
   const cloudflared = `tunnel: ${tunnel}
-credentials-file: /etc/cloudflared/${tunnel}.json
+credentials-file: /etc/stardust-proxy/${tunnel}.json
 
 ingress:
   - hostname: ${host}
@@ -210,6 +242,27 @@ ingress:
   writePrivate(path.join(output, 'xray.json'), `${JSON.stringify(xray, null, 2)}\n`);
   writePrivate(path.join(output, 'Caddyfile'), caddy);
   writePrivate(path.join(output, 'cloudflared.yml'), cloudflared);
+  writePrivate(
+    path.join(output, 'stardust-xray.service'),
+    systemdUnit(
+      'Stardust proxy Xray',
+      '/usr/local/bin/xray run -config /etc/stardust-proxy/xray.json'
+    )
+  );
+  writePrivate(
+    path.join(output, 'stardust-caddy.service'),
+    systemdUnit(
+      'Stardust proxy Caddy origin',
+      '/usr/local/bin/caddy run --config /etc/stardust-proxy/Caddyfile --adapter caddyfile'
+    )
+  );
+  writePrivate(
+    path.join(output, 'stardust-cloudflared.service'),
+    systemdUnit(
+      'Stardust proxy Cloudflare Tunnel',
+      '/usr/local/bin/cloudflared --no-autoupdate --config /etc/stardust-proxy/cloudflared.yml tunnel run'
+    )
+  );
 }
 
 module.exports = { render };
@@ -220,5 +273,5 @@ if (require.main === module) {
     throw new Error('output directory is required');
   }
   render(output, process.env);
-  process.stdout.write('Rendered 3 runtime files\n');
+  process.stdout.write('Rendered 6 runtime files\n');
 }

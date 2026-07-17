@@ -61,10 +61,12 @@ Tailscale 客户端
 
 ### gpu4 服务
 
-- `cloudflared`：唯一面向 Cloudflare 的连接器，仅建立出站连接。
+- 公共代理使用三个独立 unit：`stardust-xray.service`、`stardust-caddy.service` 和 `stardust-cloudflared.service`；它们统一以无登录权限的 `stardust-proxy` 账户运行，并只读取 `/etc/stardust-proxy`。
+- `stardust-cloudflared.service`：公共代理专属的 Cloudflare 连接器，仅建立出站连接；不得覆盖或重启 gpu4 已有且 active 的 `cloudflared.service`，因为现有 unit 可能承载其他 Tunnel。
 - Caddy 仅监听 `127.0.0.1:18080`，作为 Tunnel 的本地 HTTP origin；只读预检确认 `127.0.0.1:8080` 已由现有 Open WebUI 占用，`18080` 实测空闲。
 - `xray-core`：提供两个仅监听 `127.0.0.1` 的 VLESS 入站，一个 XHTTP，一个 WebSocket。
 - 普通网站服务：处理根路径和所有未匹配路径。
+- 三个专属 unit 使用固定的 `/usr/local/bin` 二进制路径、`network-online.target` 依赖、失败重启和不阻断 loopback/出站网络的 systemd 加固。部署和验证不得操作 `llm-open-webui.service`、`cloudflared.service` 或其他既有 unit。
 - 原 Shadowsocks 2022 服务继续只面向 Tailscale，不作为公共入口。
 - 所有公共入口凭据重新生成；现有仓库和公开 OSS 中出现过的 Shadowsocks 密钥视为已泄露并轮换。
 
@@ -142,7 +144,7 @@ Surgio 将节点拆成两个 provider：
 1. 确认 Cloudflare 域名、gpu4 操作系统和现有 Xray/cloudflared 状态。
 2. 验证 Magic Catling Mihomo binary 的 XHTTP 客户端能力。
 3. 生成并安全保存新的公共与私有凭据。
-4. 在 gpu4 部署 loopback Xray 入站和普通网站服务。
+4. 在 gpu4 创建专属 system user 和 `/etc/stardust-proxy`，安装三个 `stardust-*` unit 来承载 loopback Xray、Caddy origin 与 Tunnel，不复用既有服务。
 5. 创建 Cloudflare Tunnel、DNS 和路径分流。
 6. 从非 Tailscale 网络验证 XHTTP 与 WebSocket。
 7. 拆分 Surgio public/private provider 和 artifact。

@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -26,7 +27,14 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
   assert.equal(render(output, ENV), undefined);
   assert.equal(mode(output), 0o700);
 
-  const files = ['xray.json', 'Caddyfile', 'cloudflared.yml'];
+  const files = [
+    'xray.json',
+    'Caddyfile',
+    'cloudflared.yml',
+    'stardust-xray.service',
+    'stardust-caddy.service',
+    'stardust-cloudflared.service',
+  ];
   const contents = Object.fromEntries(
     files.map(name => {
       const file = path.join(output, name);
@@ -86,13 +94,45 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
   assert.match(cloudflared, /tunnel: 22222222-2222-4222-8222-222222222222/);
   assert.match(
     cloudflared,
-    /credentials-file: \/etc\/cloudflared\/22222222-2222-4222-8222-222222222222\.json/
+    /credentials-file: \/etc\/stardust-proxy\/22222222-2222-4222-8222-222222222222\.json/
   );
   assert.match(cloudflared, /hostname: edge\.invalid/);
   assert.match(cloudflared, /service: http:\/\/127\.0\.0\.1:18080/);
   assert.match(cloudflared, /httpHostHeader: edge\.invalid/);
   assert.match(cloudflared, /- service: http_status:404\s*$/);
   assert.doesNotMatch(cloudflared, /0\.0\.0\.0/);
+
+  const units = {
+    xray: contents['stardust-xray.service'],
+    caddy: contents['stardust-caddy.service'],
+    cloudflared: contents['stardust-cloudflared.service'],
+  };
+  assert.match(
+    units.xray,
+    /^ExecStart=\/usr\/local\/bin\/xray run -config \/etc\/stardust-proxy\/xray\.json$/m
+  );
+  assert.match(
+    units.caddy,
+    /^ExecStart=\/usr\/local\/bin\/caddy run --config \/etc\/stardust-proxy\/Caddyfile --adapter caddyfile$/m
+  );
+  assert.match(
+    units.cloudflared,
+    /^ExecStart=\/usr\/local\/bin\/cloudflared --no-autoupdate --config \/etc\/stardust-proxy\/cloudflared\.yml tunnel run$/m
+  );
+  for (const unit of Object.values(units)) {
+    assert.match(unit, /^Wants=network-online\.target$/m);
+    assert.match(unit, /^After=network-online\.target$/m);
+    assert.match(unit, /^User=stardust-proxy$/m);
+    assert.match(unit, /^Group=stardust-proxy$/m);
+    assert.match(unit, /^Restart=on-failure$/m);
+    assert.match(unit, /^NoNewPrivileges=true$/m);
+    assert.match(unit, /^ProtectSystem=strict$/m);
+    assert.match(unit, /^ProtectHome=true$/m);
+    assert.match(unit, /^PrivateTmp=true$/m);
+    assert.doesNotMatch(unit, /^PrivateNetwork=/m);
+    assert.doesNotMatch(unit, /\/etc\/cloudflared\/config\.yml/);
+    assert.doesNotMatch(unit, /(?:^|\s)cloudflared\.service(?:\s|$)/m);
+  }
 
   for (const content of Object.values(contents)) {
     assert.doesNotMatch(content, /100\.93\.145\.69/);
@@ -208,5 +248,24 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
         }),
       /CLOUDFLARE_TUNNEL_ID must be a UUID/
     );
+  }
+});
+
+test('CLI reports only the fixed runtime file count', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu4-config-cli-'));
+  const output = path.join(root, 'runtime');
+  const result = spawnSync(
+    process.execPath,
+    [path.join(__dirname, '../deploy/gpu4/render-config.js'), output],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, ...ENV },
+    }
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'Rendered 6 runtime files\n');
+  for (const value of Object.values(ENV)) {
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(value));
   }
 });
