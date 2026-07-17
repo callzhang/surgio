@@ -475,7 +475,7 @@ test('gpu4 configs expose only a loopback origin behind the tunnel', () => {
   assert.match(caddy, /respond "Not Found" 404/);
 
   const tunnel = fs.readFileSync(path.join(output, 'cloudflared.yml'), 'utf8');
-  assert.match(tunnel, /service: http:\/\/127\.0\.0\.1:8080/);
+  assert.match(tunnel, /service: http:\/\/127\.0\.0\.1:18080/);
   assert.match(tunnel, /service: http_status:404/);
 });
 ```
@@ -583,7 +583,7 @@ function render(output, env) {
   admin off
 }
 
-:8080 {
+:18080 {
   bind 127.0.0.1
 
   handle_path ${xhttpPath}* {
@@ -606,7 +606,7 @@ function render(output, env) {
 credentials-file: /etc/cloudflared/${tunnelId}.json
 ingress:
   - hostname: ${host}
-    service: http://127.0.0.1:8080
+    service: http://127.0.0.1:18080
     originRequest:
       httpHostHeader: ${host}
   - service: http_status:404
@@ -796,10 +796,10 @@ Expected: all three validators succeed before any restart.
 Restart only Xray, Caddy, and cloudflared. Then run:
 
 ```bash
-ssh stardust-gpu4-stardust 'sudo systemctl restart xray caddy cloudflared; sudo systemctl --no-pager --full status xray caddy cloudflared; sudo ss -lntp; curl --silent --show-error http://127.0.0.1:8080/ -o /dev/null -w "%{http_code}\n"'
+ssh stardust-gpu4-stardust 'sudo systemctl restart xray caddy cloudflared; sudo systemctl --no-pager --full status xray caddy cloudflared; sudo ss -lntp; curl --silent --show-error http://127.0.0.1:18080/ -o /dev/null -w "%{http_code}\n"'
 ```
 
-Expected: services active; Xray listens only on `127.0.0.1:10000` and `127.0.0.1:10001`; Caddy only on `127.0.0.1:8080`; root path returns 404.
+Expected: services active; Xray listens only on `127.0.0.1:10000` and `127.0.0.1:10001`; Caddy only on `127.0.0.1:18080`; root path returns 404. Port `8080` remains assigned to the existing Open WebUI service; the read-only preflight confirmed `18080` was free for this origin.
 
 - [ ] **Step 8: Verify Cloudflare edge behavior**
 

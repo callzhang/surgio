@@ -62,6 +62,7 @@ Tailscale 客户端
 ### gpu4 服务
 
 - `cloudflared`：唯一面向 Cloudflare 的连接器，仅建立出站连接。
+- Caddy 仅监听 `127.0.0.1:18080`，作为 Tunnel 的本地 HTTP origin；只读预检确认 `127.0.0.1:8080` 已由现有 Open WebUI 占用，`18080` 实测空闲。
 - `xray-core`：提供两个仅监听 `127.0.0.1` 的 VLESS 入站，一个 XHTTP，一个 WebSocket。
 - 普通网站服务：处理根路径和所有未匹配路径。
 - 原 Shadowsocks 2022 服务继续只面向 Tailscale，不作为公共入口。
