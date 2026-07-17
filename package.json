@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "test": "node --test test/*.test.js",
     "update": "surgio generate && surgio upload",
     "start": "node server.js",
     "lint": "eslint . --ext .js",
