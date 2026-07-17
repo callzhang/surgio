@@ -171,7 +171,7 @@ function render(output, env) {
   admin off
 }
 
-:8080 {
+:18080 {
   bind 127.0.0.1
 
   @xhttp path ${xhttpPath} ${xhttpPath}/*
@@ -199,7 +199,7 @@ credentials-file: /etc/cloudflared/${tunnel}.json
 
 ingress:
   - hostname: ${host}
-    service: http://127.0.0.1:8080
+    service: http://127.0.0.1:18080
     originRequest:
       httpHostHeader: ${host}
   - service: http_status:404
