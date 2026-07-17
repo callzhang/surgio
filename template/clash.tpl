@@ -213,8 +213,8 @@ proxy-groups:
   tolerance: 50
 - type: url-test
   name: 🌐 AI # 针对封锁亚洲的情况
-  proxies: [🇺🇸 US, 🌏 World, 🇸🇬 SG, 🇯🇵 JP, 🇰🇷 KR, 🇨🇳 TW]
-  url: https://chat.openai.com/cdn-cgi/trace
+  proxies: [🇺🇸 US, 🌏 World, 🇸🇬 SG, 🇯🇵 JP, 🇰🇷 KR]
+  url: {{ proxyTestUrl }}
   interval: 600
   tolerance: 100
 {% set nodeNames = getClashNodeNames(nodeList) %}
@@ -222,7 +222,7 @@ proxy-groups:
 - type: url-test
   name: 🇺🇸 US
   proxies: {{ (usNodes if usNodes.length > 0 else nodeNames) | json }}
-  url: https://www.hulu.com/
+  url: {{ proxyTestUrl }}
   interval: 36000
   tolerance: 50
 {% set hkNodes = getClashNodeNames(nodeList, customFilters.HKFilter) %}
@@ -389,6 +389,14 @@ rules:
 - RULE-SET,us_rules,🇺🇸 US
 - RULE-SET,ruleset,🚀 自动选择
 #--------------------------- direct ---------------------------
+- PROCESS-NAME,BaiduNetdisk,DIRECT
+- PROCESS-NAME,netdisk_service,DIRECT
+- PROCESS-NAME,百度网盘,DIRECT
+- DOMAIN-SUFFIX,baidu.com,DIRECT
+- DOMAIN-SUFFIX,baidupcs.com,DIRECT
+- PROCESS-NAME,com.weipaitang.wpt,DIRECT
+- DOMAIN-SUFFIX,weipaitang.com,DIRECT
+- DOMAIN-SUFFIX,wpt.la,DIRECT
 - GEOIP,CN,DIRECT
 - DOMAIN-SUFFIX,local,DIRECT
 - IP-CIDR,127.0.0.0/8,DIRECT

@@ -53,8 +53,17 @@ module.exports = {
     {
       name: `stardust_${uuid}.yaml`,
       template: 'clash',
-      provider: 'stardust',
-      combineProviders: ['hailong', 'liangxin', 'ecydy'],
+      provider: 'stardust_public',
+      combineProviders: ['hailong', 'ecydy', 'ikuuu', 'hailong2'],
+      customParams: {
+        dns: true,
+      }
+    },
+    {
+      name: `stardust_private_${uuid}.yaml`,
+      template: 'clash',
+      provider: 'stardust_public',
+      combineProviders: ['stardust', 'hailong', 'ecydy', 'ikuuu', 'hailong2'],
       customParams: {
         dns: true,
       }
@@ -65,8 +74,8 @@ module.exports = {
     {
       name: `web3.yaml`,
       template: 'clash_web3',
-      provider: 'stardust',
-      combineProviders: ['hailong', 'liangxin', 'ecydy'],
+      provider: 'stardust_public',
+      combineProviders: ['hailong', 'ecydy'],
       customParams: {
         dns: true,
       }
@@ -101,7 +110,7 @@ module.exports = {
   // 接口鉴权
   gateway: {
     auth: true,
-    accessToken: 'stardust2017',
+    accessToken: require('./provider/required-env')('SURGIO_GATEWAY_TOKEN'),
     useCacheOnError: true,//是否在 Artifact 生成错误时使用缓存（上一次正确请求的结果）。如果 Artifact 中的某个 Provider 经常请求错误则建议开启这个选项，可以避免 Clash 等客户端在配置文件请求报错的时候崩溃。
   },
 };

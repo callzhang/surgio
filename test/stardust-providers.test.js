@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const test = require('node:test');
 const { getClashNodes } = require('surgio/build/utils/clash');
 
@@ -93,4 +94,11 @@ test('router artifact uses public provider and desktop artifact adds private pro
   assert.equal(desktop.provider, 'stardust_public');
   assert.ok(desktop.combineProviders.includes('stardust'));
   assert.equal(config.gateway.accessToken, ENV.SURGIO_GATEWAY_TOKEN);
+});
+
+test('transport health checks do not depend on region-specific sites', () => {
+  for (const file of ['template/clash.tpl', 'template/clash_web3.tpl']) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(content, /url:\s+https:\/\/(?:chat\.openai\.com|www\.hulu\.com)/);
+  }
 });
