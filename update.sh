@@ -12,6 +12,7 @@ cd "$SCRIPT_DIR"
 
 run_with_dotenv() {
   DOTENV_CONFIG_PATH="$SCRIPT_DIR/.env" \
+    DOTENV_CONFIG_OVERRIDE=true \
     NODE_OPTIONS="--require=$SCRIPT_DIR/node_modules/dotenv/config.js${NODE_OPTIONS:+ $NODE_OPTIONS}" \
     "$@"
 }

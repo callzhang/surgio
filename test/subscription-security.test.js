@@ -56,6 +56,62 @@ function isCommandOrConfigSurface(file) {
   return true;
 }
 
+function createUpdateFixture(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'surgio-update-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const binDirectory = path.join(directory, 'bin');
+  const dotenvDirectory = path.join(directory, 'node_modules', 'dotenv');
+  const surgioBinDirectory = path.join(directory, 'node_modules', 'surgio', 'bin');
+  const callsFile = path.join(directory, 'calls.log');
+  const specialValue = 'ampersand& space # hash $ dollar';
+  const secret = 'fixture-secret& # $ value';
+
+  fs.mkdirSync(binDirectory, { recursive: true });
+  fs.mkdirSync(path.dirname(dotenvDirectory), { recursive: true });
+  fs.mkdirSync(surgioBinDirectory, { recursive: true });
+  fs.copyFileSync('update.sh', path.join(directory, 'update.sh'));
+  fs.symlinkSync(path.resolve('node_modules/dotenv'), dotenvDirectory, 'dir');
+  fs.writeFileSync(
+    path.join(directory, '.env'),
+    `SPECIAL_VALUE="${specialValue}"\nFIXTURE_SECRET="${secret}"\n`
+  );
+
+  const verifier = `#!/usr/bin/env node
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+assert.equal(process.env.SPECIAL_VALUE, ${JSON.stringify(specialValue)});
+assert.equal(process.env.FIXTURE_SECRET, ${JSON.stringify(secret)});
+const command = process.argv.slice(2).join(' ');
+fs.appendFileSync(process.env.UPDATE_CALLS_FILE, command + '\\n');
+if (process.env.FAIL_FIRST_COMMAND === 'true' && command === 'test') {
+  process.stderr.write('fixture command failed\\n');
+  process.exit(17);
+}
+`;
+  fs.writeFileSync(path.join(binDirectory, 'npm'), verifier, { mode: 0o755 });
+  fs.writeFileSync(path.join(surgioBinDirectory, 'run'), verifier, {
+    mode: 0o755,
+  });
+
+  return { directory, binDirectory, callsFile, secret };
+}
+
+function updateFixtureEnv(fixture, overrides = {}) {
+  const env = {
+    ...process.env,
+    PATH: `${fixture.binDirectory}:${process.env.PATH}`,
+    UPDATE_CALLS_FILE: fixture.callsFile,
+    SPECIAL_VALUE: 'ambient-special-value',
+    FIXTURE_SECRET: 'ambient-secret-value',
+    ...overrides,
+  };
+  delete env.DOTENV_CONFIG_PATH;
+  delete env.DOTENV_CONFIG_OVERRIDE;
+  delete env.NODE_OPTIONS;
+  return env;
+}
+
 test('repository protects credential-bearing subscription artifacts', () => {
   const tracked = trackedFiles();
   const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
@@ -122,6 +178,7 @@ test('repository protects credential-bearing subscription artifacts', () => {
   assert.doesNotMatch(updateScript, /^\s*(?:source|\.)\s+/m);
   assert.doesNotMatch(updateScript, /\beval\b/);
   assert.match(updateScript, /node_modules\/dotenv\/config\.js/);
+  assert.match(updateScript, /DOTENV_CONFIG_OVERRIDE=true/);
   assert.match(
     updateScript,
     /node "\$SCRIPT_DIR\/node_modules\/surgio\/bin\/run" generate/
@@ -161,48 +218,35 @@ test('repository protects credential-bearing subscription artifacts', () => {
   assert.ok(!ignoreEntries.includes('/update.sh'));
 });
 
-test('update script passes dotenv special characters unchanged without exposing them', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'surgio-update-'));
-  const binDirectory = path.join(directory, 'bin');
-  const dotenvDirectory = path.join(directory, 'node_modules', 'dotenv');
-  const surgioBinDirectory = path.join(directory, 'node_modules', 'surgio', 'bin');
-  const callsFile = path.join(directory, 'calls.log');
-  const specialValue = 'ampersand& space # hash $ dollar';
-  const secret = 'fixture-secret& # $ value';
-
-  fs.mkdirSync(binDirectory, { recursive: true });
-  fs.mkdirSync(path.dirname(dotenvDirectory), { recursive: true });
-  fs.mkdirSync(surgioBinDirectory, { recursive: true });
-  fs.copyFileSync('update.sh', path.join(directory, 'update.sh'));
-  fs.symlinkSync(path.resolve('node_modules/dotenv'), dotenvDirectory, 'dir');
-  fs.writeFileSync(
-    path.join(directory, '.env'),
-    `SPECIAL_VALUE="${specialValue}"\nFIXTURE_SECRET="${secret}"\n`
-  );
-
-  const verifier = `#!/usr/bin/env node
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-assert.equal(process.env.SPECIAL_VALUE, ${JSON.stringify(specialValue)});
-assert.equal(process.env.FIXTURE_SECRET, ${JSON.stringify(secret)});
-fs.appendFileSync(process.env.UPDATE_CALLS_FILE, process.argv.slice(2).join(' ') + '\\n');
-`;
-  fs.writeFileSync(path.join(binDirectory, 'npm'), verifier, { mode: 0o755 });
-  fs.writeFileSync(path.join(surgioBinDirectory, 'run'), verifier, {
-    mode: 0o755,
-  });
-
-  const result = spawnSync('bash', [path.join(directory, 'update.sh')], {
+test('update script gives dotenv values precedence without exposing them', t => {
+  const fixture = createUpdateFixture(t);
+  const result = spawnSync('bash', [path.join(fixture.directory, 'update.sh')], {
     cwd: os.tmpdir(),
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      PATH: `${binDirectory}:${process.env.PATH}`,
-      UPDATE_CALLS_FILE: callsFile,
-    },
+    env: updateFixtureEnv(fixture),
   });
 
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.readFileSync(callsFile, 'utf8'), 'test\nrun lint\ngenerate\n');
-  assert.equal(`${result.stdout}${result.stderr}`.includes(secret), false);
+  assert.equal(
+    fs.readFileSync(fixture.callsFile, 'utf8'),
+    'test\nrun lint\ngenerate\n'
+  );
+  const output = `${result.stdout}${result.stderr}`;
+  assert.equal(output.includes(fixture.secret), false);
+  assert.equal(output.includes('ambient-secret-value'), false);
+});
+
+test('update script stops after the first failed command without exposing secrets', t => {
+  const fixture = createUpdateFixture(t);
+  const result = spawnSync('bash', [path.join(fixture.directory, 'update.sh')], {
+    cwd: os.tmpdir(),
+    encoding: 'utf8',
+    env: updateFixtureEnv(fixture, { FAIL_FIRST_COMMAND: 'true' }),
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.readFileSync(fixture.callsFile, 'utf8'), 'test\n');
+  const output = `${result.stdout}${result.stderr}`;
+  assert.equal(output.includes(fixture.secret), false);
+  assert.equal(output.includes('ambient-secret-value'), false);
 });
