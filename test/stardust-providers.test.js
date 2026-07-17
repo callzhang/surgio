@@ -13,6 +13,24 @@ const ENV = {
   SURGIO_GATEWAY_TOKEN: 'test-only-gateway-token',
 };
 
+let originalEnv;
+
+test.beforeEach(() => {
+  originalEnv = Object.fromEntries(
+    Object.keys(ENV).map(key => [key, process.env[key]])
+  );
+});
+
+test.afterEach(() => {
+  for (const [key, value] of Object.entries(originalEnv)) {
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+});
+
 function load(modulePath) {
   Object.assign(process.env, ENV);
   delete require.cache[require.resolve(modulePath)];
@@ -25,9 +43,15 @@ test('public provider emits XHTTP primary and WebSocket compatibility nodes', ()
 
   assert.equal(nodes.length, 2);
   assert.deepEqual(nodes.map(node => node.network), ['xhttp', 'ws']);
-  assert.equal(nodes[0].server, ENV.STARDUST_PUBLIC_HOST);
-  assert.equal(nodes[0].servername, ENV.STARDUST_PUBLIC_HOST);
-  assert.equal(nodes[0].udp, false);
+  for (const node of nodes) {
+    assert.equal(node.type, 'vless');
+    assert.equal(node.server, ENV.STARDUST_PUBLIC_HOST);
+    assert.equal(node.port, 443);
+    assert.equal(node.uuid, ENV.STARDUST_PUBLIC_UUID);
+    assert.equal(node.tls, true);
+    assert.equal(node.servername, ENV.STARDUST_PUBLIC_HOST);
+    assert.equal(node.udp, false);
+  }
   assert.deepEqual(nodes[0]['xhttp-opts'], {
     path: ENV.STARDUST_XHTTP_PATH,
     mode: 'packet-up',
@@ -45,16 +69,25 @@ test('private provider emits only the Tailscale Shadowsocks node', () => {
   assert.equal(nodes.length, 1);
   assert.equal(nodes[0].type, 'ss');
   assert.equal(nodes[0].server, '100.93.145.69');
+  assert.equal(nodes[0].port, 1080);
+  assert.equal(nodes[0].cipher, '2022-blake3-aes-256-gcm');
   assert.equal(nodes[0].password, ENV.STARDUST_PRIVATE_SS_PASSWORD);
+  assert.equal(nodes[0].udp, true);
   assert.equal(nodes[0].tfo, undefined);
   assert.equal(nodes[0]['interface-name'], undefined);
 });
 
 test('router artifact uses public provider and desktop artifact adds private provider', () => {
   const config = load('../surgio.conf');
-  const router = config.artifacts.find(item => item.name.startsWith('stardust_'));
-  const desktop = config.artifacts.find(item => item.name.startsWith('stardust_private_'));
+  const router = config.artifacts.find(
+    item => item.name === 'stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml'
+  );
+  const desktop = config.artifacts.find(
+    item => item.name === 'stardust_private_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml'
+  );
 
+  assert.ok(router);
+  assert.ok(desktop);
   assert.equal(router.provider, 'stardust_public');
   assert.ok(!router.combineProviders.includes('stardust'));
   assert.equal(desktop.provider, 'stardust_public');
