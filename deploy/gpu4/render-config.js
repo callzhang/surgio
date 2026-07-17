@@ -201,6 +201,7 @@ function render(output, env) {
   const caddy = `{
   auto_https off
   admin off
+  persist_config off
 }
 
 :18080 {

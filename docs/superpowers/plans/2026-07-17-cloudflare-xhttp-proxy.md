@@ -581,6 +581,7 @@ function render(output, env) {
   const caddy = `{
   auto_https off
   admin off
+  persist_config off
 }
 
 :18080 {
@@ -764,37 +765,193 @@ Expected: renderer reports six files; JSON validation exits 0. Do not include un
 After authorization, create the non-login service account and dedicated paths. If the dedicated config directory already exists, back up only that directory before replacement:
 
 ```bash
-ssh stardust-gpu4-stardust 'getent group stardust-proxy >/dev/null || sudo groupadd --system stardust-proxy; id stardust-proxy >/dev/null 2>&1 || sudo useradd --system --gid stardust-proxy --home-dir /nonexistent --shell /usr/sbin/nologin stardust-proxy; if sudo test -d /etc/stardust-proxy; then backup_dir=/var/backups/stardust-proxy/$(date +%Y%m%d-%H%M%S); sudo install -d -m 700 "$backup_dir"; sudo cp -a /etc/stardust-proxy "$backup_dir"/; echo "$backup_dir"; fi; sudo install -d -o stardust-proxy -g stardust-proxy -m 700 /etc/stardust-proxy'
+ssh stardust-gpu4-stardust 'bash -se' <<'REMOTE'
+set -euo pipefail
+
+getent group stardust-proxy >/dev/null || sudo groupadd --system stardust-proxy
+id -u stardust-proxy >/dev/null 2>&1 || \
+  sudo useradd --system --gid stardust-proxy --home-dir /nonexistent \
+    --shell /usr/sbin/nologin stardust-proxy
+test "$(id -gn stardust-proxy)" = stardust-proxy
+test "$(getent passwd stardust-proxy | cut -d: -f6-7)" = \
+  '/nonexistent:/usr/sbin/nologin'
+
+if sudo test -d /etc/stardust-proxy; then
+  backup_dir="/var/backups/stardust-proxy/$(date +%Y%m%d-%H%M%S)"
+  sudo install -d -o root -g root -m 700 "$backup_dir"
+  sudo cp -a /etc/stardust-proxy "$backup_dir"/
+  printf '%s\n' "$backup_dir"
+fi
+
+sudo install -d -o stardust-proxy -g stardust-proxy -m 700 \
+  /etc/stardust-proxy
+test "$(sudo stat -c '%U:%G:%a' /etc/stardust-proxy)" = \
+  'stardust-proxy:stardust-proxy:700'
+REMOTE
 ```
 
 Record any returned backup directory. Do not back up, replace, or delete `/etc/cloudflared/config.yml` or other services' configuration.
 
 - [ ] **Step 6: Install the isolated configs and units**
 
-Copy all six runtime files and install them under the dedicated config directory and isolated unit names. Also install the named-tunnel credential created in the SSH user's home:
+Create a random mode-`0700` remote staging directory, register cleanup before copying anything, copy all six runtime files, and force their staging mode to `0600`. The cleanup trap runs on both success and failure, so no second secret-bearing copy remains under `/tmp`. Then install the dedicated configs, units, and named-tunnel credential:
 
 ```bash
-scp /private/tmp/stardust-gpu4-runtime/xray.json /private/tmp/stardust-gpu4-runtime/Caddyfile /private/tmp/stardust-gpu4-runtime/cloudflared.yml /private/tmp/stardust-gpu4-runtime/stardust-xray.service /private/tmp/stardust-gpu4-runtime/stardust-caddy.service /private/tmp/stardust-gpu4-runtime/stardust-cloudflared.service stardust-gpu4-stardust:/tmp/
+set -euo pipefail
 set -a
 . ./.env
 set +a
-ssh stardust-gpu4-stardust "sudo install -o stardust-proxy -g stardust-proxy -m 600 /tmp/xray.json /etc/stardust-proxy/xray.json; sudo install -o stardust-proxy -g stardust-proxy -m 600 /tmp/Caddyfile /etc/stardust-proxy/Caddyfile; sudo install -o stardust-proxy -g stardust-proxy -m 600 /tmp/cloudflared.yml /etc/stardust-proxy/cloudflared.yml; sudo install -o stardust-proxy -g stardust-proxy -m 600 ~/.cloudflared/$CLOUDFLARE_TUNNEL_ID.json /etc/stardust-proxy/$CLOUDFLARE_TUNNEL_ID.json; sudo install -o root -g root -m 600 /tmp/stardust-xray.service /etc/systemd/system/stardust-xray.service; sudo install -o root -g root -m 600 /tmp/stardust-caddy.service /etc/systemd/system/stardust-caddy.service; sudo install -o root -g root -m 600 /tmp/stardust-cloudflared.service /etc/systemd/system/stardust-cloudflared.service"
+
+STAGING_DIR=$(ssh stardust-gpu4-stardust 'bash -se' <<'REMOTE'
+set -euo pipefail
+umask 077
+mktemp -d /tmp/stardust-proxy.XXXXXX
+REMOTE
+)
+case "$STAGING_DIR" in
+  /tmp/stardust-proxy.*) ;;
+  *) exit 1 ;;
+esac
+staging_suffix=${STAGING_DIR#/tmp/stardust-proxy.}
+case "$staging_suffix" in
+  ''|*[!A-Za-z0-9]*) exit 1 ;;
+esac
+case "$CLOUDFLARE_TUNNEL_ID" in
+  ????????-????-????-????-????????????) ;;
+  *) exit 1 ;;
+esac
+case "$CLOUDFLARE_TUNNEL_ID" in
+  *[!0-9A-Fa-f-]*) exit 1 ;;
+esac
+
+cleanup_staging() {
+  ssh stardust-gpu4-stardust bash -se -- "$STAGING_DIR" <<'REMOTE'
+set -euo pipefail
+staging=$1
+case "$staging" in
+  /tmp/stardust-proxy.*) ;;
+  *) exit 1 ;;
+esac
+suffix=${staging#/tmp/stardust-proxy.}
+case "$suffix" in
+  ''|*[!A-Za-z0-9]*) exit 1 ;;
+esac
+rm -rf -- "$staging"
+REMOTE
+}
+trap cleanup_staging EXIT
+
+scp \
+  /private/tmp/stardust-gpu4-runtime/xray.json \
+  /private/tmp/stardust-gpu4-runtime/Caddyfile \
+  /private/tmp/stardust-gpu4-runtime/cloudflared.yml \
+  /private/tmp/stardust-gpu4-runtime/stardust-xray.service \
+  /private/tmp/stardust-gpu4-runtime/stardust-caddy.service \
+  /private/tmp/stardust-gpu4-runtime/stardust-cloudflared.service \
+  "stardust-gpu4-stardust:$STAGING_DIR/"
+
+ssh stardust-gpu4-stardust bash -se -- \
+  "$STAGING_DIR" "$CLOUDFLARE_TUNNEL_ID" <<'REMOTE'
+set -euo pipefail
+staging=$1
+tunnel_id=$2
+case "$staging" in
+  /tmp/stardust-proxy.*) ;;
+  *) exit 1 ;;
+esac
+suffix=${staging#/tmp/stardust-proxy.}
+case "$suffix" in
+  ''|*[!A-Za-z0-9]*) exit 1 ;;
+esac
+case "$tunnel_id" in
+  ????????-????-????-????-????????????) ;;
+  *) exit 1 ;;
+esac
+case "$tunnel_id" in
+  *[!0-9A-Fa-f-]*) exit 1 ;;
+esac
+
+runtime_files='xray.json Caddyfile cloudflared.yml stardust-xray.service stardust-caddy.service stardust-cloudflared.service'
+test "$(stat -c '%a' "$staging")" = 700
+for file in $runtime_files; do
+  test -f "$staging/$file"
+  chmod 600 "$staging/$file"
+  test "$(stat -c '%a' "$staging/$file")" = 600
+done
+
+credential_source="$HOME/.cloudflared/$tunnel_id.json"
+test -f "$credential_source"
+sudo install -o stardust-proxy -g stardust-proxy -m 600 \
+  "$staging/xray.json" /etc/stardust-proxy/xray.json
+sudo install -o stardust-proxy -g stardust-proxy -m 600 \
+  "$staging/Caddyfile" /etc/stardust-proxy/Caddyfile
+sudo install -o stardust-proxy -g stardust-proxy -m 600 \
+  "$staging/cloudflared.yml" /etc/stardust-proxy/cloudflared.yml
+sudo install -o stardust-proxy -g stardust-proxy -m 600 \
+  "$credential_source" "/etc/stardust-proxy/$tunnel_id.json"
+for unit in stardust-xray.service stardust-caddy.service stardust-cloudflared.service; do
+  sudo install -o root -g root -m 600 \
+    "$staging/$unit" "/etc/systemd/system/$unit"
+done
+
+for file in xray.json Caddyfile cloudflared.yml "$tunnel_id.json"; do
+  test "$(sudo stat -c '%U:%G:%a' "/etc/stardust-proxy/$file")" = \
+    'stardust-proxy:stardust-proxy:600'
+done
+for unit in stardust-xray.service stardust-caddy.service stardust-cloudflared.service; do
+  test "$(sudo stat -c '%U:%G:%a' "/etc/systemd/system/$unit")" = \
+    'root:root:600'
+done
+
+sudo -u stardust-proxy /usr/local/bin/xray run -test \
+  -config /etc/stardust-proxy/xray.json
+sudo -u stardust-proxy /usr/local/bin/caddy validate \
+  --config /etc/stardust-proxy/Caddyfile --adapter caddyfile
+sudo -u stardust-proxy /usr/local/bin/cloudflared \
+  --config /etc/stardust-proxy/cloudflared.yml tunnel ingress validate
+sudo systemd-analyze verify \
+  /etc/systemd/system/stardust-xray.service \
+  /etc/systemd/system/stardust-caddy.service \
+  /etc/systemd/system/stardust-cloudflared.service
+REMOTE
+
+cleanup_staging
+trap - EXIT
+unset STAGING_DIR
 ```
 
-Validate the installed configs using the same fixed binary paths used by the units, without starting any service:
-
-```bash
-ssh stardust-gpu4-stardust 'sudo -u stardust-proxy /usr/local/bin/xray run -test -config /etc/stardust-proxy/xray.json; sudo -u stardust-proxy /usr/local/bin/caddy validate --config /etc/stardust-proxy/Caddyfile --adapter caddyfile; sudo -u stardust-proxy /usr/local/bin/cloudflared --config /etc/stardust-proxy/cloudflared.yml tunnel ingress validate; sudo systemd-analyze verify /etc/systemd/system/stardust-xray.service /etc/systemd/system/stardust-caddy.service /etc/systemd/system/stardust-cloudflared.service'
-```
-
-Expected: all three validators succeed before any restart.
+Expected: staging and installed owner/mode checks plus all validators succeed. If any command fails, the shell exits immediately and the trap removes the random staging directory. Do not proceed to Step 7 unless this entire block exits 0.
 
 - [ ] **Step 7: Enable only the isolated services and verify local listeners**
 
 Reload systemd and enable/restart only the three `stardust-*` units. Then verify their listeners and the untouched existing services:
 
 ```bash
-ssh stardust-gpu4-stardust 'sudo systemctl daemon-reload; sudo systemctl enable --now stardust-xray.service stardust-caddy.service stardust-cloudflared.service; sudo systemctl --no-pager --full status stardust-xray.service stardust-caddy.service stardust-cloudflared.service; systemctl is-active cloudflared.service llm-open-webui.service; sudo ss -lntp; curl --silent --show-error http://127.0.0.1:18080/ -o /dev/null -w "%{http_code}\n"'
+ssh stardust-gpu4-stardust 'bash -se' <<'REMOTE'
+set -euo pipefail
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now \
+  stardust-xray.service \
+  stardust-caddy.service \
+  stardust-cloudflared.service
+for service in \
+  stardust-xray.service \
+  stardust-caddy.service \
+  stardust-cloudflared.service \
+  cloudflared.service \
+  llm-open-webui.service; do
+  test "$(systemctl is-active "$service")" = active
+done
+sudo systemctl --no-pager --full status \
+  stardust-xray.service \
+  stardust-caddy.service \
+  stardust-cloudflared.service
+sudo ss -lntp
+status=$(curl --silent --show-error http://127.0.0.1:18080/ \
+  -o /dev/null -w '%{http_code}')
+test "$status" = 404
+REMOTE
 ```
 
 Expected: the three `stardust-*` services are active; Xray listens only on `127.0.0.1:10000` and `127.0.0.1:10001`; Caddy only on `127.0.0.1:18080`; root path returns 404. Existing `cloudflared.service` remains active and unchanged, and port `8080` remains assigned to `llm-open-webui.service`. Do not run `restart`, `stop`, `disable`, or `enable` against either existing service.

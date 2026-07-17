@@ -63,7 +63,7 @@ Tailscale 客户端
 
 - 公共代理使用三个独立 unit：`stardust-xray.service`、`stardust-caddy.service` 和 `stardust-cloudflared.service`；它们统一以无登录权限的 `stardust-proxy` 账户运行，并只读取 `/etc/stardust-proxy`。
 - `stardust-cloudflared.service`：公共代理专属的 Cloudflare 连接器，仅建立出站连接；不得覆盖或重启 gpu4 已有且 active 的 `cloudflared.service`，因为现有 unit 可能承载其他 Tunnel。
-- Caddy 仅监听 `127.0.0.1:18080`，作为 Tunnel 的本地 HTTP origin；只读预检确认 `127.0.0.1:8080` 已由现有 Open WebUI 占用，`18080` 实测空闲。
+- Caddy 仅监听 `127.0.0.1:18080`，作为 Tunnel 的本地 HTTP origin；关闭 admin API 和配置持久化，因此不需要向无 home 的服务账户目录写入状态。只读预检确认 `127.0.0.1:8080` 已由现有 Open WebUI 占用，`18080` 实测空闲。
 - `xray-core`：提供两个仅监听 `127.0.0.1` 的 VLESS 入站，一个 XHTTP，一个 WebSocket。
 - 普通网站服务：处理根路径和所有未匹配路径。
 - 三个专属 unit 使用固定的 `/usr/local/bin` 二进制路径、`network-online.target` 依赖、失败重启和不阻断 loopback/出站网络的 systemd 加固。部署和验证不得操作 `llm-open-webui.service`、`cloudflared.service` 或其他既有 unit。

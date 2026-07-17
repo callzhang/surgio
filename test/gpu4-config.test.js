@@ -72,6 +72,7 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
   ]);
 
   const caddy = contents.Caddyfile;
+  assert.match(caddy, /^ {2}persist_config off$/m);
   assert.match(caddy, /^:18080 \{$/m);
   assert.match(caddy, /bind 127\.0\.0\.1/);
   assert.match(caddy, /^ {2}@xhttp path \/xhttp-test \/xhttp-test\/\*$/m);
