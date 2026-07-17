@@ -631,10 +631,10 @@ if (require.main === module) {
 module.exports = { render };
 ```
 
-The CLI contract is:
+The CLI contract requires a newly created empty output directory:
 
 ```bash
-node deploy/gpu4/render-config.js /private/tmp/stardust-gpu4-runtime
+node deploy/gpu4/render-config.js "$FRESH_RUNTIME_DIR"
 ```
 
 Expected stdout: `Rendered 6 runtime files` and no secret values. The six files are the three runtime configs and `stardust-xray.service`, `stardust-caddy.service`, and `stardust-cloudflared.service`; every file has mode `0600` and the output directory has mode `0700`.
@@ -643,13 +643,14 @@ Expected stdout: `Rendered 6 runtime files` and no secret values. The six files 
 
 ```bash
 npm test
+FRESH_RUNTIME_DIR=$(mktemp -d /private/tmp/stardust-gpu4-runtime.XXXXXX)
 STARDUST_PUBLIC_HOST=edge.invalid \
 STARDUST_PUBLIC_UUID=11111111-1111-4111-8111-111111111111 \
 STARDUST_XHTTP_PATH=/xhttp-test \
 STARDUST_WS_PATH=/ws-test \
 CLOUDFLARE_TUNNEL_ID=22222222-2222-4222-8222-222222222222 \
-node deploy/gpu4/render-config.js /private/tmp/stardust-gpu4-runtime
-rg -n '0\.0\.0\.0|100\.93\.145\.69' /private/tmp/stardust-gpu4-runtime
+node deploy/gpu4/render-config.js "$FRESH_RUNTIME_DIR"
+rg -n '0\.0\.0\.0|100\.93\.145\.69' "$FRESH_RUNTIME_DIR"
 ```
 
 Expected: tests PASS; final `rg` returns no matches.
@@ -707,10 +708,10 @@ Expected: `network: "xhttp"`, `xhttp-opts.mode: "packet-up"`, TLS, SNI, and no T
 ## Task 7: Deploy gpu4 services and Cloudflare Tunnel
 
 **Files:**
-- Local runtime: `/private/tmp/stardust-gpu4-runtime/xray.json`
-- Local runtime: `/private/tmp/stardust-gpu4-runtime/Caddyfile`
-- Local runtime: `/private/tmp/stardust-gpu4-runtime/cloudflared.yml`
-- Local runtime: `/private/tmp/stardust-gpu4-runtime/stardust-{xray,caddy,cloudflared}.service`
+- Per-run local runtime: `$LOCAL_RUNTIME_DIR/xray.json`
+- Per-run local runtime: `$LOCAL_RUNTIME_DIR/Caddyfile`
+- Per-run local runtime: `$LOCAL_RUNTIME_DIR/cloudflared.yml`
+- Per-run local runtime: `$LOCAL_RUNTIME_DIR/stardust-{xray,caddy,cloudflared}.service`
 - Remote config: `/etc/stardust-proxy/`
 - Remote units: `/etc/systemd/system/stardust-{xray,caddy,cloudflared}.service`
 
@@ -733,32 +734,153 @@ List these actions before execution: create the `stardust-proxy` system account 
 On gpu4, list tunnels first:
 
 ```bash
-ssh stardust-gpu4-stardust 'cloudflared tunnel list'
+set -euo pipefail
+ssh stardust-gpu4-stardust 'bash -se' <<'REMOTE'
+set -euo pipefail
+cloudflared tunnel list
+REMOTE
 ```
 
-If `stardust-gpu4` is absent, create it. Then load the local hostname without printing it and route DNS:
+If `stardust-gpu4` is absent, create it with this separate fail-fast block. Skip this block when the tunnel already exists:
 
 ```bash
-ssh stardust-gpu4-stardust 'cloudflared tunnel create stardust-gpu4'
+set -euo pipefail
+ssh stardust-gpu4-stardust 'bash -se' <<'REMOTE'
+set -euo pipefail
+cloudflared tunnel create stardust-gpu4
+REMOTE
+```
+
+Store the returned tunnel UUID as `CLOUDFLARE_TUNNEL_ID` in the ignored local `.env`; when the named tunnel already exists, reuse its UUID instead of creating a duplicate. Then load the environment and route DNS without printing either value:
+
+```bash
+set -euo pipefail
 set -a
 . ./.env
 set +a
-ssh stardust-gpu4-stardust "cloudflared tunnel route dns stardust-gpu4 '$STARDUST_PUBLIC_HOST'"
+: "${STARDUST_PUBLIC_HOST:?STARDUST_PUBLIC_HOST is required}"
+: "${CLOUDFLARE_TUNNEL_ID:?CLOUDFLARE_TUNNEL_ID is required}"
+case "$STARDUST_PUBLIC_HOST" in
+  *.*) ;;
+  *) exit 1 ;;
+esac
+case "$STARDUST_PUBLIC_HOST" in
+  *[!a-z0-9.-]*) exit 1 ;;
+esac
+ssh stardust-gpu4-stardust bash -se -- "$STARDUST_PUBLIC_HOST" <<'REMOTE'
+set -euo pipefail
+hostname=$1
+cloudflared tunnel info stardust-gpu4 >/dev/null
+cloudflared tunnel route dns stardust-gpu4 "$hostname"
+REMOTE
 ```
 
-Store the returned tunnel UUID as `CLOUDFLARE_TUNNEL_ID` in the ignored local `.env`. If the named tunnel already exists, reuse its UUID and do not create a duplicate.
+Do not continue after a failed list, create, environment load, tunnel lookup, or DNS route. Proceed to Step 4 only when every applicable block exits 0.
 
 - [ ] **Step 4: Render and validate locally**
 
+Treat the code bodies in Steps 4, 5, and 6 as consecutive sections of one non-interactive Bash script and run that combined script with `bash -se`. The variables and `EXIT` trap created here deliberately remain active across all three sections; do not run them as separate processes or paste them into an interactive shell.
+
 ```bash
+set -euo pipefail
+umask 077
 set -a
 . ./.env
 set +a
-node deploy/gpu4/render-config.js /private/tmp/stardust-gpu4-runtime
-node -e "JSON.parse(require('node:fs').readFileSync('/private/tmp/stardust-gpu4-runtime/xray.json'))"
+: "${CLOUDFLARE_TUNNEL_ID:?CLOUDFLARE_TUNNEL_ID is required}"
+
+STAGING_DIR=''
+LOCAL_RUNTIME_DIR=$(mktemp -d /private/tmp/stardust-gpu4-runtime.XXXXXX)
+case "$LOCAL_RUNTIME_DIR" in
+  /private/tmp/stardust-gpu4-runtime.*) ;;
+  *) exit 1 ;;
+esac
+runtime_suffix=${LOCAL_RUNTIME_DIR#/private/tmp/stardust-gpu4-runtime.}
+case "$runtime_suffix" in
+  ''|*[!A-Za-z0-9]*) exit 1 ;;
+esac
+chmod 700 "$LOCAL_RUNTIME_DIR"
+test "$(stat -f '%Lp' "$LOCAL_RUNTIME_DIR")" = 700
+test -z "$(find "$LOCAL_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -print -quit)"
+
+cleanup_deploy_artifacts() {
+  local cleanup_status=0
+  local staging=${STAGING_DIR:-}
+  local runtime=${LOCAL_RUNTIME_DIR:-}
+  local runtime_valid=1
+  local suffix
+
+  if [[ -n "$staging" ]]; then
+    ssh stardust-gpu4-stardust bash -se -- "$staging" <<'REMOTE' || \
+      cleanup_status=$?
+set -euo pipefail
+staging=$1
+case "$staging" in
+  /tmp/stardust-proxy.*) ;;
+  *) exit 1 ;;
+esac
+suffix=${staging#/tmp/stardust-proxy.}
+case "$suffix" in
+  ''|*[!A-Za-z0-9]*) exit 1 ;;
+esac
+rm -rf -- "$staging"
+REMOTE
+  fi
+
+  if [[ -n "$runtime" ]]; then
+    case "$runtime" in
+      /private/tmp/stardust-gpu4-runtime.*) ;;
+      *) cleanup_status=1; runtime_valid=0 ;;
+    esac
+    suffix=${runtime#/private/tmp/stardust-gpu4-runtime.}
+    case "$suffix" in
+      ''|*[!A-Za-z0-9]*) cleanup_status=1; runtime_valid=0 ;;
+    esac
+    if [[ "$runtime_valid" -eq 1 && -d "$runtime" ]]; then
+      if ! rm -rf -- "$runtime"; then
+        cleanup_status=1
+      fi
+    fi
+  fi
+  return "$cleanup_status"
+}
+trap cleanup_deploy_artifacts EXIT
+
+runtime_files=(
+  xray.json
+  Caddyfile
+  cloudflared.yml
+  stardust-xray.service
+  stardust-caddy.service
+  stardust-cloudflared.service
+)
+node deploy/gpu4/render-config.js "$LOCAL_RUNTIME_DIR"
+entry_count=$(find "$LOCAL_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -print | \
+  wc -l | tr -d '[:space:]')
+test "$entry_count" = 6
+for file in "${runtime_files[@]}"; do
+  test -f "$LOCAL_RUNTIME_DIR/$file"
+  test ! -L "$LOCAL_RUNTIME_DIR/$file"
+  test -s "$LOCAL_RUNTIME_DIR/$file"
+  test "$(stat -f '%Lp' "$LOCAL_RUNTIME_DIR/$file")" = 600
+done
+node -e \
+  "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'))" \
+  "$LOCAL_RUNTIME_DIR/xray.json"
+
+if command -v xray >/dev/null 2>&1; then
+  xray run -test -config "$LOCAL_RUNTIME_DIR/xray.json"
+fi
+if command -v caddy >/dev/null 2>&1; then
+  caddy validate --config "$LOCAL_RUNTIME_DIR/Caddyfile" --adapter caddyfile
+fi
+if command -v cloudflared >/dev/null 2>&1; then
+  cloudflared --config "$LOCAL_RUNTIME_DIR/cloudflared.yml" \
+    tunnel ingress validate
+fi
 ```
 
-Expected: renderer reports six files; JSON validation exits 0. Do not include unverified download versions or checksums in the deployment commands.
+Expected: a new empty mode-`0700` directory is created for this run; the renderer creates exactly six regular, non-empty, mode-`0600` files; JSON parsing and every locally available validator pass. The local runtime remains available only through Step 6 and is covered by the active cleanup trap. Do not proceed unless this block exits 0, and do not include unverified download versions or checksums in deployment commands.
 
 - [ ] **Step 5: Create the isolated service identity and back up its directory**
 
@@ -798,9 +920,16 @@ Create a random mode-`0700` remote staging directory, register cleanup before co
 
 ```bash
 set -euo pipefail
-set -a
-. ./.env
-set +a
+: "${LOCAL_RUNTIME_DIR:?Step 4 must run in this shell first}"
+: "${CLOUDFLARE_TUNNEL_ID:?CLOUDFLARE_TUNNEL_ID is required}"
+test -d "$LOCAL_RUNTIME_DIR"
+test "$(stat -f '%Lp' "$LOCAL_RUNTIME_DIR")" = 700
+for file in "${runtime_files[@]}"; do
+  test -f "$LOCAL_RUNTIME_DIR/$file"
+  test ! -L "$LOCAL_RUNTIME_DIR/$file"
+  test -s "$LOCAL_RUNTIME_DIR/$file"
+  test "$(stat -f '%Lp' "$LOCAL_RUNTIME_DIR/$file")" = 600
+done
 
 STAGING_DIR=$(ssh stardust-gpu4-stardust 'bash -se' <<'REMOTE'
 set -euo pipefail
@@ -824,30 +953,13 @@ case "$CLOUDFLARE_TUNNEL_ID" in
   *[!0-9A-Fa-f-]*) exit 1 ;;
 esac
 
-cleanup_staging() {
-  ssh stardust-gpu4-stardust bash -se -- "$STAGING_DIR" <<'REMOTE'
-set -euo pipefail
-staging=$1
-case "$staging" in
-  /tmp/stardust-proxy.*) ;;
-  *) exit 1 ;;
-esac
-suffix=${staging#/tmp/stardust-proxy.}
-case "$suffix" in
-  ''|*[!A-Za-z0-9]*) exit 1 ;;
-esac
-rm -rf -- "$staging"
-REMOTE
-}
-trap cleanup_staging EXIT
-
 scp \
-  /private/tmp/stardust-gpu4-runtime/xray.json \
-  /private/tmp/stardust-gpu4-runtime/Caddyfile \
-  /private/tmp/stardust-gpu4-runtime/cloudflared.yml \
-  /private/tmp/stardust-gpu4-runtime/stardust-xray.service \
-  /private/tmp/stardust-gpu4-runtime/stardust-caddy.service \
-  /private/tmp/stardust-gpu4-runtime/stardust-cloudflared.service \
+  "$LOCAL_RUNTIME_DIR/xray.json" \
+  "$LOCAL_RUNTIME_DIR/Caddyfile" \
+  "$LOCAL_RUNTIME_DIR/cloudflared.yml" \
+  "$LOCAL_RUNTIME_DIR/stardust-xray.service" \
+  "$LOCAL_RUNTIME_DIR/stardust-caddy.service" \
+  "$LOCAL_RUNTIME_DIR/stardust-cloudflared.service" \
   "stardust-gpu4-stardust:$STAGING_DIR/"
 
 ssh stardust-gpu4-stardust bash -se -- \
@@ -915,12 +1027,12 @@ sudo systemd-analyze verify \
   /etc/systemd/system/stardust-cloudflared.service
 REMOTE
 
-cleanup_staging
+cleanup_deploy_artifacts
 trap - EXIT
-unset STAGING_DIR
+unset STAGING_DIR LOCAL_RUNTIME_DIR runtime_files
 ```
 
-Expected: staging and installed owner/mode checks plus all validators succeed. If any command fails, the shell exits immediately and the trap removes the random staging directory. Do not proceed to Step 7 unless this entire block exits 0.
+Expected: staging and installed owner/mode checks plus all validators succeed. If any command fails, the shell exits immediately and the shared trap attempts both remote staging and local runtime cleanup. On success, explicit cleanup removes both directories before disabling the trap. Do not proceed to Step 7 unless this entire block exits 0.
 
 - [ ] **Step 7: Enable only the isolated services and verify local listeners**
 
