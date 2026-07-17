@@ -31,7 +31,7 @@
 - 首先需要在翻墙环境才可以下载remote snippets
 - 本地生成：`npx surgio generate`，生成的模板会保存在“dist”文件夹里
 - 校验 Clash 配置：`verge-mihomo -t -d <Clash Verge 配置目录> -f dist/<配置文件名>.yaml`
-- 一键校验并生成：仓库已跟踪 `./update.sh`，干净 checkout 可直接使用；脚本只运行 test、lint 和 generate，不上传文件
+- 一键校验并生成：完成下方环境配置后运行仓库跟踪的 `./update.sh`；脚本只运行 test、lint 和 generate，不上传文件
 - 部署至云端：`npx vercel --prod`，具体见[文档](https://surgio.js.org/guide/advance/api-gateway.html#%E9%83%A8%E7%BD%B2-vercel)
 - `dist/` 是本地生成物，已在 `.gitignore` 中忽略，不需要提交
 
@@ -45,7 +45,18 @@
 - 引用 `hailong2` provider 时必须配置 `HAILONG2_SUBSCRIPTION_URL`。
 - 凭据 artifact 不执行上传。现有公共 rule-provider 文件不包含节点凭据，因此可以继续保留在 OSS；后续发布 rule-only 文件属于单独受控操作，需要明确的 allow-list 设计。
 
-# 环境变量
+## 本地环境配置
+
+1. 运行 `cp .env.example .env`。
+2. 在 `.env` 中填写 Gateway、Stardust 节点和当前启用 provider 所需的真实 secrets。
+3. 运行 `chmod 600 .env`。
+4. 运行 `./update.sh`。
+
+当前 artifact 使用的 provider 环境变量为 `HAILONG_SUBSCRIPTION_URL`、`ECYDY_SUBSCRIPTION_URL`、`IKUUU_SUBSCRIPTION_URL` 和 `HAILONG2_SUBSCRIPTION_URL`，本地、CI 和托管环境都必须配置。`HITUN_SUBSCRIPTION_URL`、`LIANGXIN_SUBSCRIPTION_URL` 和 `NO626_SUBSCRIPTION_URL` 只在重新启用对应 provider 时需要配置，不加入当前 CI artifact 生成环境。
+
+Git 历史中出现过的旧 provider token 必须先在对应 provider 服务侧轮换，轮换完成后才能重新使用。
+
+## Surgio 网络调试变量
 > 注意: 以下环境变量仅供调试使用
 
 - SURGIO_NETWORK_TIMEOUT

@@ -1,7 +1,9 @@
 'use strict';
 
+const requiredEnv = require('./required-env');
+
 module.exports = {
-  url: 'https://api0.bigmelook.com/BigME/Subscription/api/v1/client/subscribe?token=683fdda7836e52a077877cbe595e37b9',
+  url: requiredEnv('HAILONG_SUBSCRIPTION_URL'),
   type: 'clash',
   udpRelay: true,
   addFlag: true,
