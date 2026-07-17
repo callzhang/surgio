@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js",
-    "update": "surgio generate && surgio upload",
+    "update": "npm test && npm run lint && surgio generate",
     "start": "node server.js",
     "lint": "eslint . --ext .js",
     "format": "prettier --write .",

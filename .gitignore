@@ -5,7 +5,6 @@ dist
 .vercel
 package-lock.json
 package.json
-update.sh
 test*
 RfsvGVrxaaaG.yaml
 gpu4_sing_box_config.json

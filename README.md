@@ -11,7 +11,6 @@
 - surgio.conf.js：主模板文件
     - remoteSnippets：定义了远程规则，其中gfwlist为我们自己维护
     - artifacts：定了生成的模板文件
-    - upload：定义了上传方式
     - gateway：定义了远程部署方式
 - provider: 保存了我们的几个梯子源
     - stardust: 我们自己部署的梯子，当前包含 gpu4 Shadowsocks 节点
@@ -32,7 +31,7 @@
 - 首先需要在翻墙环境才可以下载remote snippets
 - 本地生成：`npx surgio generate`，生成的模板会保存在“dist”文件夹里
 - 校验 Clash 配置：`verge-mihomo -t -d <Clash Verge 配置目录> -f dist/<配置文件名>.yaml`
-- 一键校验并生成：`./update.sh`，只运行 test、lint 和 generate，不上传文件
+- 一键校验并生成：仓库已跟踪 `./update.sh`，干净 checkout 可直接使用；脚本只运行 test、lint 和 generate，不上传文件
 - 部署至云端：`npx vercel --prod`，具体见[文档](https://surgio.js.org/guide/advance/api-gateway.html#%E9%83%A8%E7%BD%B2-vercel)
 - `dist/` 是本地生成物，已在 `.gitignore` 中忽略，不需要提交
 
@@ -41,10 +40,10 @@
 - 路由器使用 `stardust_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml`，其中只包含 Cloudflare 公共节点和第三方 provider。
 - Tailscale 桌面端使用 `stardust_private_5b4d987c-4766-41b5-a87a-a6fbb4ea3e4d.yaml`，此外还包含 gpu4 私有节点。
 - 包含节点凭据的 artifact 只通过带 `access_token` 的 Surgio Gateway 认证 URL 分发，绝不上传到公共 OSS。
-- `./update.sh` 只运行 test、lint 和 generate，不执行 upload。
+- 仓库跟踪的 `./update.sh` 只运行 test、lint 和 generate，不执行 upload。
 - 环境变量名统一列在 `.env.example`；真实值只保存在被 Git 忽略的 `.env` 和托管平台 secrets 中。
 - 引用 `hailong2` provider 时必须配置 `HAILONG2_SUBSCRIPTION_URL`。
-- 现有公共 rule-provider 文件不包含节点凭据，因此可以继续保留在 OSS。
+- 凭据 artifact 不执行上传。现有公共 rule-provider 文件不包含节点凭据，因此可以继续保留在 OSS；后续发布 rule-only 文件属于单独受控操作，需要明确的 allow-list 设计。
 
 # 环境变量
 > 注意: 以下环境变量仅供调试使用

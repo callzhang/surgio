@@ -95,16 +95,6 @@ module.exports = {
     shadowsocksr: '/usr/local/bin/ssr-local',
     v2ray: '/usr/local/bin/v2ray',
   },
-  upload: {
-    // 默认保存至根目录，可以在此修改子目录名，以 / 结尾，默认为 /
-    prefix: '/科学上网/rss/',
-    bucket: 'stardust-public',
-    // 支持所有区域
-    region: 'oss-cn-hangzhou',
-    // 以下信息于阿里云控制台获得
-    accessKeyId: process.env.AK,
-    accessKeySecret: process.env.SK,
-  },
   // 非常有限的报错信息收集
   analytics: true,
   // 接口鉴权
