@@ -25,26 +25,21 @@ jobs:
           npm install surgio --save
           npm install
 
-      - name: Debug environment variables
+      - name: Test and generate Surgio artifacts
         env:
-          AK: ${{ secrets.AK }}
-          SK: ${{ secrets.SK }}
-        run: |
-          echo "AK is set: $([ -n "$AK" ] && echo "YES" || echo "NO")"
-          echo "SK is set: $([ -n "$SK" ] && echo "YES" || echo "NO")"
-          echo "AK length: ${#AK}"
-          echo "SK length: ${#SK}"
-
-      - name: Update Surgio
-        env:
-          AK: ${{ secrets.AK }}
-          SK: ${{ secrets.SK }}
-          REDIS_URL: ${{ secrets.REDIS_URL }}
+          SURGIO_GATEWAY_TOKEN: ${{ secrets.SURGIO_GATEWAY_TOKEN }}
+          STARDUST_PUBLIC_HOST: ${{ secrets.STARDUST_PUBLIC_HOST }}
+          STARDUST_PUBLIC_UUID: ${{ secrets.STARDUST_PUBLIC_UUID }}
+          STARDUST_XHTTP_PATH: ${{ secrets.STARDUST_XHTTP_PATH }}
+          STARDUST_WS_PATH: ${{ secrets.STARDUST_WS_PATH }}
+          STARDUST_PRIVATE_SS_PASSWORD: ${{ secrets.STARDUST_PRIVATE_SS_PASSWORD }}
+          HAILONG2_SUBSCRIPTION_URL: ${{ secrets.HAILONG2_SUBSCRIPTION_URL }}
           SURGIO_NETWORK_TIMEOUT: 30000
           SURGIO_NETWORK_RETRY: 3
           NODE_OPTIONS: '--no-warnings'
         run: |
           set -e
           set -o pipefail
+          npm test
+          npm run lint
           npx surgio generate
-          npx surgio upload
