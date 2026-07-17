@@ -126,6 +126,7 @@ async function prepareTunnel({
   execFileImpl = execFile,
   fetchImpl = globalThis.fetch,
   stdout = process.stdout,
+  verifyOnly = false,
 }) {
   if (!runtimeDir) throw new Error('runtime directory is required');
   const accountId = required(env, 'CLOUDFLARE_ACCOUNT_ID');
@@ -133,7 +134,7 @@ async function prepareTunnel({
   const configurationFile = path.join(runtimeDir, 'cloudflare-tunnel.json');
   const tokenFile = path.join(runtimeDir, 'cloudflared.token');
   assertRegularFile(configurationFile, 'cloudflare-tunnel.json');
-  assertTokenTargetAbsent(tokenFile);
+  if (!verifyOnly) assertTokenTargetAbsent(tokenFile);
 
   let configuration;
   try {
@@ -145,10 +146,12 @@ async function prepareTunnel({
   const base =
     'https://api.cloudflare.com/client/v4/accounts/' +
     `${encodeURIComponent(accountId)}/cfd_tunnel/${encodeURIComponent(tunnelId)}`;
-  await cloudflareRequest(fetchImpl, `${base}/configurations`, oauthToken, {
-    method: 'PUT',
-    body: JSON.stringify(configuration),
-  });
+  if (!verifyOnly) {
+    await cloudflareRequest(fetchImpl, `${base}/configurations`, oauthToken, {
+      method: 'PUT',
+      body: JSON.stringify(configuration),
+    });
+  }
   const saved = await cloudflareRequest(
     fetchImpl,
     `${base}/configurations`,
@@ -156,6 +159,10 @@ async function prepareTunnel({
   );
   if (!isDeepStrictEqual(saved?.config, configuration.config)) {
     throw new Error('Cloudflare tunnel configuration drift detected');
+  }
+  if (verifyOnly) {
+    stdout.write('Cloudflare tunnel configuration verified\n');
+    return;
   }
   const connectorToken = await cloudflareRequest(
     fetchImpl,
@@ -172,8 +179,19 @@ async function prepareTunnel({
 module.exports = { prepareTunnel };
 
 if (require.main === module) {
-  prepareTunnel({ runtimeDir: process.argv[2] }).catch(error => {
-    process.stderr.write(`${error.message}\n`);
+  const args = process.argv.slice(2);
+  const verifyOnly = args.includes('--verify-only');
+  const positional = args.filter(argument => argument !== '--verify-only');
+  const unknown = positional.find(argument => argument.startsWith('--'));
+  if (unknown || positional.length !== 1) {
+    process.stderr.write(
+      'usage: prepare-tunnel.js <runtime-directory> [--verify-only]\n'
+    );
     process.exitCode = 1;
-  });
+  } else {
+    prepareTunnel({ runtimeDir: positional[0], verifyOnly }).catch(error => {
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 1;
+    });
+  }
 }

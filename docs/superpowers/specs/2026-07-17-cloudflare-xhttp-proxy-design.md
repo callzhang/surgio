@@ -121,6 +121,7 @@ Surgio 将节点拆成两个 provider：
 
 - Xray 配置测试通过。
 - `prepare-tunnel.js` 通过 `npx wrangler auth token --json` 在内存中取得 OAuth token，PUT Cloudflare configurations API、GET 回读并与本地渲染的 `cloudflare-tunnel.json` payload 做 exact compare，然后将 connector token 原子写入本次随机 runtime；stdout 只能包含固定成功消息。
+- 边缘验收前必须在全新随机 runtime 重新渲染，再运行 `prepare-tunnel.js --verify-only`；该模式只能 GET configurations 并 exact compare，不得 PUT、访问 token endpoint 或创建/修改 token 文件。
 - `/etc/stardust-proxy/cloudflared.token` 存在、权限仅允许服务账户读取，且 systemd unit 使用 `--token-file`，不含 token 明文、`Environment=`、credentials JSON 或本地 Tunnel YAML。
 - Surgio lint 和 artifact 生成通过。
 - 生成的路由器 artifact 不包含 Tailscale IP、真实密钥、Tunnel token 或 `tfo: true`。

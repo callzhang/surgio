@@ -99,6 +99,37 @@ test('prepares remote tunnel configuration and atomically writes a private token
   assert.doesNotMatch(output.join(''), new RegExp(`${oauth}|${connector}`));
 });
 
+test('verify-only performs one configuration GET without touching token state', async () => {
+  for (const existingToken of [undefined, 'existing-connector-token']) {
+    const directory = runtime();
+    const tokenFile = path.join(directory, 'cloudflared.token');
+    if (existingToken !== undefined) {
+      fs.writeFileSync(tokenFile, existingToken, { mode: 0o600 });
+    }
+    const calls = [];
+    const output = [];
+    await prepareTunnel({
+      runtimeDir: directory,
+      env: TUNNEL_ENV,
+      verifyOnly: true,
+      execFileImpl: wrangler('{"type":"oauth","token":"secret"}'),
+      fetchImpl: async (url, options = {}) => {
+        calls.push({ url, options });
+        return response(CONFIGURATION);
+      },
+      stdout: { write: value => output.push(value) },
+    });
+
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/configurations$/);
+    assert.equal(calls[0].options.method, undefined);
+    assert.doesNotMatch(calls[0].url, /\/token$/);
+    if (existingToken === undefined) assert.equal(fs.existsSync(tokenFile), false);
+    else assert.equal(fs.readFileSync(tokenFile, 'utf8'), existingToken);
+    assert.equal(output.join(''), 'Cloudflare tunnel configuration verified\n');
+  }
+});
+
 test('rejects API failures, configuration drift, and unsafe token targets', async () => {
   const oauth = '{"type":"oauth","token":"secret"}';
   await assert.rejects(

@@ -940,8 +940,11 @@ if sudo test -d "$config_dir"; then
   fi
   for legacy in "${legacy_files[@]}"; do
     test "$(dirname "$legacy")" = "$config_dir"
+    if sudo test -L "$legacy"; then
+      printf 'Refusing legacy Tunnel symlink: %s\n' "$legacy" >&2
+      exit 1
+    fi
     sudo test -f "$legacy"
-    test ! -L "$legacy"
     sudo rm -- "$legacy"
   done
 fi
@@ -1107,10 +1110,67 @@ Expected: the three `stardust-*` services are active; Xray listens only on `127.
 - [ ] **Step 8: Verify DNS, API configuration, and Cloudflare edge behavior**
 
 ```bash
+set -euo pipefail
+umask 077
+set -a
+. ./.env
+set +a
+: "${CLOUDFLARE_ACCOUNT_ID:?CLOUDFLARE_ACCOUNT_ID is required}"
+: "${CLOUDFLARE_TUNNEL_ID:?CLOUDFLARE_TUNNEL_ID is required}"
+
+VERIFY_RUNTIME_DIR=''
+cleanup_verify_runtime() {
+  local runtime=${VERIFY_RUNTIME_DIR:-}
+  local suffix
+  [[ -n "$runtime" ]] || return 0
+  case "$runtime" in
+    /private/tmp/stardust-gpu4-verify.*) ;;
+    *) return 1 ;;
+  esac
+  suffix=${runtime#/private/tmp/stardust-gpu4-verify.}
+  case "$suffix" in
+    ''|*[!A-Za-z0-9]*) return 1 ;;
+  esac
+  rm -rf -- "$runtime"
+}
+trap cleanup_verify_runtime EXIT
+
+VERIFY_RUNTIME_DIR=$(mktemp -d /private/tmp/stardust-gpu4-verify.XXXXXX)
+chmod 700 "$VERIFY_RUNTIME_DIR"
+test "$(stat -f '%Lp' "$VERIFY_RUNTIME_DIR")" = 700
+test -z "$(find "$VERIFY_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -print -quit)"
+verify_files=(
+  xray.json
+  Caddyfile
+  cloudflare-tunnel.json
+  stardust-xray.service
+  stardust-caddy.service
+  stardust-cloudflared.service
+)
+node deploy/gpu4/render-config.js "$VERIFY_RUNTIME_DIR"
+test "$(find "$VERIFY_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -print | \
+  wc -l | tr -d '[:space:]')" = 6
+for file in "${verify_files[@]}"; do
+  test -f "$VERIFY_RUNTIME_DIR/$file"
+  test ! -L "$VERIFY_RUNTIME_DIR/$file"
+  test -s "$VERIFY_RUNTIME_DIR/$file"
+  test "$(stat -f '%Lp' "$VERIFY_RUNTIME_DIR/$file")" = 600
+done
+node deploy/gpu4/prepare-tunnel.js "$VERIFY_RUNTIME_DIR" --verify-only
+test "$(find "$VERIFY_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -print | \
+  wc -l | tr -d '[:space:]')" = 6
+test ! -e "$VERIFY_RUNTIME_DIR/cloudflared.token"
+test ! -L "$VERIFY_RUNTIME_DIR/cloudflared.token"
+cleanup_verify_runtime
+trap - EXIT
+unset VERIFY_RUNTIME_DIR verify_files
+
 node deploy/gpu4/verify-dns.js
 ```
 
-The helper uses `CLOUDFLARE_DNS_API_TOKEN` only in memory, selects the matching active zone, and exact-checks one record with `type=CNAME`, `name=$STARDUST_PUBLIC_HOST`, `content=$CLOUDFLARE_TUNNEL_ID.cfargotunnel.com`, and `proxied=true`. If the token is absent it fails closed and requires Dashboard/Chrome evidence; the edge test must not continue automatically. With a token, the helper performs the operational second gate itself: HTTPS root status must be 404 and both `server: cloudflare` and `cf-ray` must exist. Its only stdout is `Cloudflare DNS and edge verified`. Re-run the Step 3 API GET comparison immediately before this gate.
+This block is independent from the deployment shell: it loads the ignored environment without printing it, creates a fresh random mode-`0700` runtime, re-renders and validates exactly six mode-`0600` files, and invokes `prepare-tunnel.js --verify-only`. Verify-only performs one configurations GET and exact comparison; it never PUTs, accesses the token endpoint, or creates/modifies `cloudflared.token`. The cleanup trap removes the verification runtime on success or failure.
+
+Only after configuration verification and cleanup does `verify-dns.js` run. It uses `CLOUDFLARE_DNS_API_TOKEN` only in memory, selects the matching active zone, and exact-checks one record with `type=CNAME`, `name=$STARDUST_PUBLIC_HOST`, `content=$CLOUDFLARE_TUNNEL_ID.cfargotunnel.com`, and `proxied=true`. If the token is absent it fails closed and requires Dashboard/Chrome evidence; the edge test must not continue automatically. With a token, the helper performs the operational second gate itself: HTTPS root status must be 404 and both `server: cloudflare` and `cf-ray` must exist. Its only stdout is `Cloudflare DNS and edge verified`. All commands in this block must succeed for Step 8 to pass.
 
 ## Task 8: Deploy the protected gateway and generate artifacts
 
