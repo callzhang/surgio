@@ -115,16 +115,30 @@ test('renders private loopback-only gpu4 runtime configuration', () => {
       new RegExp(`${name} must be a non-root URL path`)
     );
   }
-  const duplicatePathOutput = path.join(root, 'duplicate-public-path');
-  assert.throws(
-    () =>
-      render(duplicatePathOutput, {
-        ...ENV,
-        STARDUST_WS_PATH: ENV.STARDUST_XHTTP_PATH,
-      }),
-    /STARDUST_XHTTP_PATH and STARDUST_WS_PATH must be distinct/
+  for (const [name, xhttpPath, wsPath] of [
+    ['duplicate', '/transport', '/transport'],
+    ['xhttp-parent', '/transport', '/transport/ws'],
+    ['ws-parent', '/transport/xhttp', '/transport'],
+  ]) {
+    const overlappingPathOutput = path.join(root, `${name}-public-path`);
+    assert.throws(
+      () =>
+        render(overlappingPathOutput, {
+          ...ENV,
+          STARDUST_XHTTP_PATH: xhttpPath,
+          STARDUST_WS_PATH: wsPath,
+        }),
+      /STARDUST_XHTTP_PATH and STARDUST_WS_PATH must be disjoint/
+    );
+    assert.equal(fs.existsSync(overlappingPathOutput), false);
+  }
+  assert.doesNotThrow(() =>
+    render(path.join(root, 'adjacent-public-paths'), {
+      ...ENV,
+      STARDUST_XHTTP_PATH: '/transport',
+      STARDUST_WS_PATH: '/transport-ws',
+    })
   );
-  assert.equal(fs.existsSync(duplicatePathOutput), false);
   assert.throws(
     () =>
       render(path.join(root, 'bad-public-uuid'), {

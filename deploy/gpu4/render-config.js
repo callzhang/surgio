@@ -108,14 +108,22 @@ function writePrivate(file, content) {
   fs.chmodSync(file, 0o600);
 }
 
+function pathsOverlap(first, second) {
+  return (
+    first === second ||
+    first.startsWith(`${second}/`) ||
+    second.startsWith(`${first}/`)
+  );
+}
+
 function render(output, env) {
   const host = hostname(env);
   const publicUuid = uuid(env, 'STARDUST_PUBLIC_UUID');
   const xhttpPath = publicPath(env, 'STARDUST_XHTTP_PATH');
   const wsPath = publicPath(env, 'STARDUST_WS_PATH');
-  if (xhttpPath === wsPath) {
+  if (pathsOverlap(xhttpPath, wsPath)) {
     throw new Error(
-      'STARDUST_XHTTP_PATH and STARDUST_WS_PATH must be distinct'
+      'STARDUST_XHTTP_PATH and STARDUST_WS_PATH must be disjoint'
     );
   }
   const tunnel = uuid(env, 'CLOUDFLARE_TUNNEL_ID');
