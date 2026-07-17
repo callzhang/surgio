@@ -8,12 +8,14 @@ if [[ ! -f "$SCRIPT_DIR/.env" ]]; then
   exit 1
 fi
 
-set -a
-. "$SCRIPT_DIR/.env"
-set +a
-
 cd "$SCRIPT_DIR"
 
-npm test
-npm run lint
-npx surgio generate
+run_with_dotenv() {
+  DOTENV_CONFIG_PATH="$SCRIPT_DIR/.env" \
+    NODE_OPTIONS="--require=$SCRIPT_DIR/node_modules/dotenv/config.js${NODE_OPTIONS:+ $NODE_OPTIONS}" \
+    "$@"
+}
+
+run_with_dotenv npm test
+run_with_dotenv npm run lint
+run_with_dotenv node "$SCRIPT_DIR/node_modules/surgio/bin/run" generate
