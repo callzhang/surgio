@@ -1,0 +1,128 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { render } = require('../deploy/gpu4/render-config');
+
+const ENV = {
+  STARDUST_PUBLIC_HOST: 'edge.invalid',
+  STARDUST_PUBLIC_UUID: '11111111-1111-4111-8111-111111111111',
+  STARDUST_XHTTP_PATH: '/xhttp-test',
+  STARDUST_WS_PATH: '/ws-test',
+  CLOUDFLARE_TUNNEL_ID: '22222222-2222-4222-8222-222222222222',
+};
+
+function mode(file) {
+  return fs.statSync(file).mode & 0o777;
+}
+
+test('renders private loopback-only gpu4 runtime configuration', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu4-config-'));
+  const output = path.join(root, 'runtime');
+
+  assert.equal(render(output, ENV), undefined);
+  assert.equal(mode(output), 0o700);
+
+  const files = ['xray.json', 'Caddyfile', 'cloudflared.yml'];
+  const contents = Object.fromEntries(
+    files.map(name => {
+      const file = path.join(output, name);
+      assert.equal(mode(file), 0o600);
+      return [name, fs.readFileSync(file, 'utf8')];
+    })
+  );
+
+  const xray = JSON.parse(contents['xray.json']);
+  assert.equal(xray.inbounds.length, 2);
+  assert.deepEqual(
+    xray.inbounds.map(inbound => inbound.listen),
+    ['127.0.0.1', '127.0.0.1']
+  );
+  assert.deepEqual(
+    xray.inbounds.map(inbound => inbound.port),
+    [10000, 10001]
+  );
+  assert.deepEqual(
+    xray.inbounds.map(inbound => inbound.streamSettings.network),
+    ['xhttp', 'ws']
+  );
+  assert.equal(xray.inbounds[0].settings.clients[0].id, ENV.STARDUST_PUBLIC_UUID);
+  assert.equal(xray.inbounds[0].settings.decryption, 'none');
+  assert.deepEqual(xray.inbounds[0].streamSettings.xhttpSettings, {
+    path: '/',
+    mode: 'packet-up',
+  });
+  assert.equal(xray.inbounds[1].settings.clients[0].id, ENV.STARDUST_PUBLIC_UUID);
+  assert.equal(xray.inbounds[1].settings.decryption, 'none');
+  assert.deepEqual(xray.inbounds[1].streamSettings.wsSettings, { path: '/' });
+  assert.deepEqual(xray.outbounds, [
+    { tag: 'direct', protocol: 'freedom' },
+    { tag: 'blocked', protocol: 'blackhole' },
+  ]);
+
+  const caddy = contents.Caddyfile;
+  assert.match(caddy, /bind 127\.0\.0\.1/);
+  assert.match(caddy, /handle_path \/xhttp-test\*/);
+  assert.match(caddy, /handle_path \/ws-test\*/);
+  assert.match(caddy, /reverse_proxy 127\.0\.0\.1:10000/);
+  assert.match(caddy, /reverse_proxy 127\.0\.0\.1:10001/);
+  assert.equal((caddy.match(/flush_interval -1/g) || []).length, 2);
+  assert.match(caddy, /respond "Not Found" 404/);
+  assert.doesNotMatch(caddy, /0\.0\.0\.0|100\.93\.145\.69/);
+
+  const cloudflared = contents['cloudflared.yml'];
+  assert.match(cloudflared, /tunnel: 22222222-2222-4222-8222-222222222222/);
+  assert.match(
+    cloudflared,
+    /credentials-file: \/etc\/cloudflared\/22222222-2222-4222-8222-222222222222\.json/
+  );
+  assert.match(cloudflared, /hostname: edge\.invalid/);
+  assert.match(cloudflared, /service: http:\/\/127\.0\.0\.1:8080/);
+  assert.match(cloudflared, /httpHostHeader: edge\.invalid/);
+  assert.match(cloudflared, /- service: http_status:404\s*$/);
+  assert.doesNotMatch(cloudflared, /0\.0\.0\.0/);
+
+  for (const content of Object.values(contents)) {
+    assert.doesNotMatch(content, /100\.93\.145\.69/);
+  }
+
+  for (const name of Object.keys(ENV)) {
+    for (const value of [undefined, '']) {
+      assert.throws(
+        () =>
+          render(path.join(root, `missing-${name}`), {
+            ...ENV,
+            [name]: value,
+          }),
+        new RegExp(name)
+      );
+    }
+  }
+  for (const name of ['STARDUST_XHTTP_PATH', 'STARDUST_WS_PATH']) {
+    assert.throws(
+      () => render(path.join(root, `root-${name}`), { ...ENV, [name]: '/' }),
+      new RegExp(`${name} must be a non-root URL path`)
+    );
+  }
+  for (const host of ['https://edge.invalid', 'edge.invalid/path']) {
+    assert.throws(
+      () =>
+        render(path.join(root, 'bad-host'), {
+          ...ENV,
+          STARDUST_PUBLIC_HOST: host,
+        }),
+      /STARDUST_PUBLIC_HOST must be a hostname/
+    );
+  }
+  assert.throws(
+    () =>
+      render(path.join(root, 'bad-tunnel'), {
+        ...ENV,
+        CLOUDFLARE_TUNNEL_ID: `${ENV.CLOUDFLARE_TUNNEL_ID}\ninjected`,
+      }),
+    /CLOUDFLARE_TUNNEL_ID/
+  );
+});
