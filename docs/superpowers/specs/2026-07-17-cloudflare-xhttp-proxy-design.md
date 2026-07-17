@@ -120,7 +120,7 @@ Surgio 将节点拆成两个 provider：
 ### 配置验证
 
 - Xray 配置测试通过。
-- Cloudflare configurations API 的 GET 结果与本地渲染的 `cloudflare-tunnel.json` payload 一致，并确认 WARP routing disabled。
+- `prepare-tunnel.js` 通过 `npx wrangler auth token --json` 在内存中取得 OAuth token，PUT Cloudflare configurations API、GET 回读并与本地渲染的 `cloudflare-tunnel.json` payload 做 exact compare，然后将 connector token 原子写入本次随机 runtime；stdout 只能包含固定成功消息。
 - `/etc/stardust-proxy/cloudflared.token` 存在、权限仅允许服务账户读取，且 systemd unit 使用 `--token-file`，不含 token 明文、`Environment=`、credentials JSON 或本地 Tunnel YAML。
 - Surgio lint 和 artifact 生成通过。
 - 生成的路由器 artifact 不包含 Tailscale IP、真实密钥、Tunnel token 或 `tfo: true`。
@@ -145,9 +145,9 @@ Surgio 将节点拆成两个 provider：
 1. 确认 Cloudflare 域名、gpu4 操作系统和现有 Xray/cloudflared 状态。
 2. 验证 Magic Catling Mihomo binary 的 XHTTP 客户端能力。
 3. 生成并安全保存新的公共与私有凭据。
-4. 使用本地 Wrangler OAuth 创建或复用 remotely-managed Cloudflare Tunnel，并在内存中调用 Cloudflare API 写入 ingress 配置、取得 connector token；不得把 OAuth token 或 Tunnel token 输出到 stdout。
-5. 在 gpu4 创建专属 system user 和 `/etc/stardust-proxy`，安装三个 `stardust-*` unit、六个非 secret 产物和本次运行临时生成的 token 文件来承载 loopback Xray、Caddy origin 与 Tunnel，不复用既有服务。
-6. 在 Cloudflare Dashboard 手工创建 DNS，或使用单独具备 DNS Edit 权限的 token：proxied CNAME `assets.morningstar.works` 指向 `b862eb5d-9147-44c9-92db-65c7cba0f8d7.cfargotunnel.com`。Wrangler OAuth 当前没有 DNS Records 权限；DNS 未验证前不得执行 edge test。
+4. 使用本地 Wrangler OAuth 创建或复用 remotely-managed Cloudflare Tunnel，并运行 `prepare-tunnel.js` 在内存中调用 Cloudflare API 写入 ingress 配置、GET exact 回读、取得 connector token；不得把 OAuth token 或 Tunnel token 输出到 stdout。
+5. renderer 在本次随机本地 runtime 生成六个非 secret 产物；`cloudflare-tunnel.json` 仅供本地 API PUT，绝不 scp 或永久安装。gpu4 只安装 `xray.json`、`Caddyfile`、三个 `stardust-*` unit 和本次运行临时生成的 token 文件，不复用既有服务。
+6. 在 Cloudflare Dashboard 手工创建 DNS，或使用单独具备 DNS Edit 权限的 `CLOUDFLARE_DNS_API_TOKEN`：proxied CNAME `$STARDUST_PUBLIC_HOST` 指向 `$CLOUDFLARE_TUNNEL_ID.cfargotunnel.com`。Wrangler OAuth 当前没有 DNS Records 权限；`verify-dns.js` 必须 exact 验证 CNAME 后再要求根路径返回 404 且同时存在 Cloudflare `server` 与 `cf-ray` headers。缺少 DNS token 时 helper fail closed，并要求 Dashboard/Chrome evidence，edge test 不得继续。
 7. 从非 Tailscale 网络验证 XHTTP 与 WebSocket。
 8. 拆分 Surgio public/private provider 和 artifact。
 9. 修改健康检查并生成、lint、上传订阅。

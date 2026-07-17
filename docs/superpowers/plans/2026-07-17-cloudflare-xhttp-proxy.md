@@ -21,6 +21,9 @@
 - `test/stardust-providers.test.js`: verifies provider schema, secret boundaries, transport settings, and artifact separation.
 - `test/gpu4-config.test.js`: verifies generated gpu4 runtime files bind only to loopback, route unknown paths to 404, and use isolated hardened systemd units.
 - `deploy/gpu4/render-config.js`: renders Xray, Caddy, the Cloudflare configurations API payload, and three isolated `stardust-*` systemd units outside the repository. The Tunnel connector token is fetched separately and is never rendered or committed.
+- `deploy/gpu4/prepare-tunnel.js`: captures Wrangler OAuth in memory, PUT/GET-verifies the remotely-managed configuration, and atomically creates the per-run connector token.
+- `deploy/gpu4/verify-dns.js`: fail-closed DNS API and Cloudflare edge verification gate.
+- `test/cloudflare-deploy.test.js`: mocks Wrangler, Cloudflare Tunnel/DNS APIs, and the edge response without exposing secrets.
 - `.env.example`: documents required variable names without values.
 - `.github/workflows/generate.yml`: tests generation but no longer uploads credential-bearing artifacts to public OSS.
 - `README.md`: documents public/private subscriptions, deployment inputs, validation, and rotation.
@@ -758,11 +761,11 @@ Expected: exit 0 and no stdout. Do not reuse any value already present in git hi
 
 - [ ] **Step 2: Obtain authorization for the exact external changes**
 
-List these actions before execution: update the existing remotely-managed tunnel configuration through the Cloudflare API using local Wrangler OAuth, fetch its connector token into a per-run mode-`0600` local file, create the `stardust-proxy` system account and dedicated config directory, install verified binaries under `/usr/local/bin` only if Task 6 proves necessary, stage and install six rendered non-secret files plus the temporary token, enable/restart only the three `stardust-*` services, rotate the private Shadowsocks key, and later replace the router subscription. DNS requires a separate Dashboard/manual action or DNS Edit token. Explicitly state that `llm-open-webui.service`, the active existing `cloudflared.service`, and any existing Xray/Caddy units will not be modified or restarted.
+List these actions before execution: update the existing remotely-managed tunnel configuration through the Cloudflare API using local Wrangler OAuth, fetch its connector token into a per-run mode-`0600` local file, create the `stardust-proxy` system account and dedicated config directory, install verified binaries under `/usr/local/bin` only if Task 6 proves necessary, keep the sixth non-secret API payload local while staging and installing five non-secret deployment files plus the temporary token, enable/restart only the three `stardust-*` services, rotate the private Shadowsocks key, and later replace the router subscription. DNS requires a separate Dashboard/manual action or DNS Edit token. Explicitly state that `llm-open-webui.service`, the active existing `cloudflared.service`, and any existing Xray/Caddy units will not be modified or restarted.
 
 - [ ] **Step 3: Configure the existing remotely-managed tunnel with Wrangler OAuth**
 
-Reuse tunnel `stardust-gpu4` with ID `b862eb5d-9147-44c9-92db-65c7cba0f8d7`; do not create a local credential file. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_TUNNEL_ID`, and the renderer inputs in the current shell without printing them. The deployment helper must run `npx wrangler auth token --json` as a child process with stdout captured in memory, strip any non-JSON Wrangler preamble, parse `{ type, token }`, and never forward the OAuth token or API response bodies to stdout/stderr.
+Reuse the existing remotely-managed tunnel selected by `CLOUDFLARE_TUNNEL_ID`; do not place a real tunnel or account identifier in this document and do not create a local credential file. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_TUNNEL_ID`, and the renderer inputs in the current shell without printing them. `deploy/gpu4/prepare-tunnel.js` runs `npx wrangler auth token --json` as a child process with stdout captured in memory, strips any non-JSON Wrangler preamble, parses `{ type, token }`, and never forwards the OAuth token or API response bodies to stdout/stderr.
 
 After Step 4 renders `cloudflare-tunnel.json`, use that captured bearer token for:
 
@@ -772,7 +775,7 @@ After Step 4 renders `cloudflare-tunnel.json`, use that captured bearer token fo
 
 The helper may print only fixed success labels. It must reject a missing or non-string token, non-2xx API responses, `success !== true`, configuration drift, or a pre-existing `cloudflared.token`. The local cleanup trap registered in Step 4 covers this temporary seventh secret file.
 
-Wrangler OAuth currently has Tunnel configuration and token permissions but no DNS Records permission. Therefore DNS is a separate gate: create proxied CNAME `assets.morningstar.works` pointing to `b862eb5d-9147-44c9-92db-65c7cba0f8d7.cfargotunnel.com` in the Cloudflare Dashboard, or use a separate narrowly scoped DNS Edit token. Verify the proxied record before any edge test; do not retry DNS mutation with the Wrangler OAuth token.
+Wrangler OAuth currently has Tunnel configuration and token permissions but no DNS Records permission. Therefore DNS is a separate gate: create proxied CNAME `$STARDUST_PUBLIC_HOST` pointing to `$CLOUDFLARE_TUNNEL_ID.cfargotunnel.com` in the Cloudflare Dashboard, or use the separate narrowly scoped `CLOUDFLARE_DNS_API_TOKEN`. Verify the proxied record before any edge test; do not retry DNS mutation with the Wrangler OAuth token.
 
 - [ ] **Step 4: Render and validate locally**
 
@@ -784,6 +787,7 @@ umask 077
 set -a
 . ./.env
 set +a
+: "${CLOUDFLARE_ACCOUNT_ID:?CLOUDFLARE_ACCOUNT_ID is required}"
 : "${CLOUDFLARE_TUNNEL_ID:?CLOUDFLARE_TUNNEL_ID is required}"
 
 STAGING_DIR=''
@@ -874,9 +878,16 @@ fi
 node -e \
   "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'))" \
   "$LOCAL_RUNTIME_DIR/cloudflare-tunnel.json"
+node deploy/gpu4/prepare-tunnel.js "$LOCAL_RUNTIME_DIR"
+test "$(find "$LOCAL_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -print | \
+  wc -l | tr -d '[:space:]')" = 7
+test -f "$LOCAL_RUNTIME_DIR/cloudflared.token"
+test ! -L "$LOCAL_RUNTIME_DIR/cloudflared.token"
+test -s "$LOCAL_RUNTIME_DIR/cloudflared.token"
+test "$(stat -f '%Lp' "$LOCAL_RUNTIME_DIR/cloudflared.token")" = 600
 ```
 
-Expected: a new empty mode-`0700` directory is created for this run; the renderer creates exactly six regular, non-empty, mode-`0600` non-secret files; both JSON files parse and every locally available validator passes. Then Step 3's API helper PUTs and GET-verifies the remotely-managed configuration and creates `cloudflared.token` as the temporary seventh mode-`0600` file. The local runtime remains available only through Step 6 and is covered by the active cleanup trap. Do not proceed unless every check exits 0, and do not include unverified download versions or checksums in deployment commands.
+Expected: a new empty mode-`0700` directory is created for this run; the renderer creates exactly six regular, non-empty, mode-`0600` non-secret files; both JSON files parse and every locally available validator passes. The real helper then PUTs and GET-verifies the remotely-managed configuration and creates `cloudflared.token` as the temporary seventh mode-`0600` file. Its only stdout is `Cloudflare tunnel prepared`; any helper or file check failure blocks deployment. The local runtime remains available only through Step 6 and is covered by the active cleanup trap. Do not proceed unless every check exits 0, and do not include unverified download versions or checksums in deployment commands.
 
 - [ ] **Step 5: Create the isolated service identity and back up its directory**
 
@@ -894,37 +905,80 @@ test "$(id -gn stardust-proxy)" = stardust-proxy
 test "$(getent passwd stardust-proxy | cut -d: -f6-7)" = \
   '/nonexistent:/usr/sbin/nologin'
 
-if sudo test -d /etc/stardust-proxy; then
+config_dir=/etc/stardust-proxy
+test "$config_dir" = /etc/stardust-proxy
+legacy_files=()
+if sudo test -d "$config_dir"; then
+  while IFS= read -r entry; do
+    test "$(dirname "$entry")" = "$config_dir"
+    base=$(basename "$entry")
+    case "$base" in
+      cloudflared.yml) ;;
+      ????????-????-????-????-????????????.json)
+        stem=${base%.json}
+        case "$stem" in
+          *[!0-9A-Fa-f-]*) exit 1 ;;
+        esac
+        ;;
+      *) continue ;;
+    esac
+    legacy_files+=("$entry")
+    printf 'Legacy Tunnel file: %s\n' "$entry"
+  done < <(sudo find "$config_dir" -mindepth 1 -maxdepth 1 \
+    \( -name cloudflared.yml -o -name '*.json' \) -print)
+
   backup_dir="/var/backups/stardust-proxy/$(date +%Y%m%d-%H%M%S)"
   sudo install -d -o root -g root -m 700 "$backup_dir"
-  sudo cp -a /etc/stardust-proxy "$backup_dir"/
+  sudo cp -a "$config_dir" "$backup_dir"/
+  sudo test -d "$backup_dir/stardust-proxy"
   printf '%s\n' "$backup_dir"
+
+  if sudo test -e "$config_dir/cloudflare-tunnel.json" || \
+    sudo test -L "$config_dir/cloudflare-tunnel.json"; then
+    printf 'Unexpected local-only API artifact in remote config\n' >&2
+    exit 1
+  fi
+  for legacy in "${legacy_files[@]}"; do
+    test "$(dirname "$legacy")" = "$config_dir"
+    sudo test -f "$legacy"
+    test ! -L "$legacy"
+    sudo rm -- "$legacy"
+  done
 fi
 
 sudo install -d -o stardust-proxy -g stardust-proxy -m 700 \
-  /etc/stardust-proxy
-test "$(sudo stat -c '%U:%G:%a' /etc/stardust-proxy)" = \
+  "$config_dir"
+test "$(sudo stat -c '%U:%G:%a' "$config_dir")" = \
   'stardust-proxy:stardust-proxy:700'
 REMOTE
 ```
 
-Record any returned backup directory. Do not back up, replace, or delete `/etc/cloudflared/config.yml` or other services' configuration.
+Record the legacy inventory and returned backup directory. Removal is allowed only after strict `/etc/stardust-proxy` path checks and a verified backup. The migration removes only `cloudflared.yml` and UUID-named credentials JSON; it must not remove `xray.json`, the local-only `cloudflare-tunnel.json` request artifact, or any unrelated JSON. The old layout was never deployed, so the inventory is normally empty. Do not back up, replace, or delete `/etc/cloudflared/config.yml` or other services' configuration.
 
 - [ ] **Step 6: Install the isolated configs and units**
 
-Create a random mode-`0700` remote staging directory, register cleanup before copying anything, copy all six non-secret runtime files plus the temporary `cloudflared.token`, and force every staging file to mode `0600`. The cleanup trap runs on both success and failure, so no second secret-bearing copy remains under `/tmp`. Install the token as `/etc/stardust-proxy/cloudflared.token` owned by `stardust-proxy:stardust-proxy` with mode `0600`; never use a credentials JSON, command-line token, or `Environment=` token.
+Create a random mode-`0700` remote staging directory and register cleanup before copying anything. `cloudflare-tunnel.json` is a local PUT request artifact and is never copied or permanently installed. Copy only five non-secret deployment files (`xray.json`, `Caddyfile`, and three units) plus the temporary `cloudflared.token`, forcing every staging file to mode `0600`. The cleanup trap runs on both success and failure, so no second secret-bearing copy remains under `/tmp`. Install the token as `/etc/stardust-proxy/cloudflared.token` owned by `stardust-proxy:stardust-proxy` with mode `0600`; never use a credentials JSON, command-line token, or `Environment=` token.
 
 ```bash
 set -euo pipefail
 : "${LOCAL_RUNTIME_DIR:?Step 4 must run in this shell first}"
 test -d "$LOCAL_RUNTIME_DIR"
 test "$(stat -f '%Lp' "$LOCAL_RUNTIME_DIR")" = 700
-for file in "${runtime_files[@]}"; do
+deploy_files=(
+  xray.json
+  Caddyfile
+  stardust-xray.service
+  stardust-caddy.service
+  stardust-cloudflared.service
+)
+for file in "${deploy_files[@]}"; do
   test -f "$LOCAL_RUNTIME_DIR/$file"
   test ! -L "$LOCAL_RUNTIME_DIR/$file"
   test -s "$LOCAL_RUNTIME_DIR/$file"
   test "$(stat -f '%Lp' "$LOCAL_RUNTIME_DIR/$file")" = 600
 done
+test -f "$LOCAL_RUNTIME_DIR/cloudflare-tunnel.json"
+test ! -L "$LOCAL_RUNTIME_DIR/cloudflare-tunnel.json"
 test -f "$LOCAL_RUNTIME_DIR/cloudflared.token"
 test ! -L "$LOCAL_RUNTIME_DIR/cloudflared.token"
 test -s "$LOCAL_RUNTIME_DIR/cloudflared.token"
@@ -947,7 +1001,6 @@ esac
 scp \
   "$LOCAL_RUNTIME_DIR/xray.json" \
   "$LOCAL_RUNTIME_DIR/Caddyfile" \
-  "$LOCAL_RUNTIME_DIR/cloudflare-tunnel.json" \
   "$LOCAL_RUNTIME_DIR/cloudflared.token" \
   "$LOCAL_RUNTIME_DIR/stardust-xray.service" \
   "$LOCAL_RUNTIME_DIR/stardust-caddy.service" \
@@ -965,9 +1018,9 @@ suffix=${staging#/tmp/stardust-proxy.}
 case "$suffix" in
   ''|*[!A-Za-z0-9]*) exit 1 ;;
 esac
-runtime_files='xray.json Caddyfile cloudflare-tunnel.json stardust-xray.service stardust-caddy.service stardust-cloudflared.service'
+deploy_files='xray.json Caddyfile stardust-xray.service stardust-caddy.service stardust-cloudflared.service'
 test "$(stat -c '%a' "$staging")" = 700
-for file in $runtime_files; do
+for file in $deploy_files; do
   test -f "$staging/$file"
   chmod 600 "$staging/$file"
   test "$(stat -c '%a' "$staging/$file")" = 600
@@ -975,13 +1028,13 @@ done
 test -f "$staging/cloudflared.token"
 chmod 600 "$staging/cloudflared.token"
 test "$(stat -c '%a' "$staging/cloudflared.token")" = 600
+test "$(find "$staging" -mindepth 1 -maxdepth 1 -print | \
+  wc -l | tr -d '[:space:]')" = 6
 
 sudo install -o stardust-proxy -g stardust-proxy -m 600 \
   "$staging/xray.json" /etc/stardust-proxy/xray.json
 sudo install -o stardust-proxy -g stardust-proxy -m 600 \
   "$staging/Caddyfile" /etc/stardust-proxy/Caddyfile
-sudo install -o stardust-proxy -g stardust-proxy -m 600 \
-  "$staging/cloudflare-tunnel.json" /etc/stardust-proxy/cloudflare-tunnel.json
 sudo install -o stardust-proxy -g stardust-proxy -m 600 \
   "$staging/cloudflared.token" /etc/stardust-proxy/cloudflared.token
 for unit in stardust-xray.service stardust-caddy.service stardust-cloudflared.service; do
@@ -989,7 +1042,7 @@ for unit in stardust-xray.service stardust-caddy.service stardust-cloudflared.se
     "$staging/$unit" "/etc/systemd/system/$unit"
 done
 
-for file in xray.json Caddyfile cloudflare-tunnel.json cloudflared.token; do
+for file in xray.json Caddyfile cloudflared.token; do
   test "$(sudo stat -c '%U:%G:%a' "/etc/stardust-proxy/$file")" = \
     'stardust-proxy:stardust-proxy:600'
 done
@@ -1012,10 +1065,10 @@ REMOTE
 
 cleanup_deploy_artifacts
 trap - EXIT
-unset STAGING_DIR LOCAL_RUNTIME_DIR runtime_files
+unset STAGING_DIR LOCAL_RUNTIME_DIR runtime_files deploy_files
 ```
 
-Expected: staging and installed owner/mode checks, Xray/Caddy validators, token existence/readability, and systemd unit verification succeed. If any command fails, the shell exits immediately and the shared trap attempts both remote staging and local runtime cleanup. On success, explicit cleanup removes both directories before disabling the trap. Do not proceed to Step 7 unless this entire block exits 0.
+Expected: remote staging contains exactly five non-secret deployment files plus the token; `/etc/stardust-proxy` receives only Xray, Caddy, and the token while the three units go to systemd. `cloudflare-tunnel.json` remains only in the local random runtime until cleanup. Owner/mode checks, Xray/Caddy validators, token existence/readability, and systemd unit verification succeed. If any command fails, the shell exits immediately and the shared trap attempts both remote staging and local runtime cleanup. On success, explicit cleanup removes both directories before disabling the trap. Do not proceed to Step 7 unless this entire block exits 0.
 
 - [ ] **Step 7: Enable only the isolated services and verify local listeners**
 
@@ -1054,13 +1107,10 @@ Expected: the three `stardust-*` services are active; Xray listens only on `127.
 - [ ] **Step 8: Verify DNS, API configuration, and Cloudflare edge behavior**
 
 ```bash
-dig +short assets.morningstar.works A
-dig +short assets.morningstar.works AAAA
-curl --silent --show-error "https://assets.morningstar.works/" \
-  -o /dev/null -w '%{http_code}\n'
+node deploy/gpu4/verify-dns.js
 ```
 
-Before running these commands, confirm in Dashboard or through a separate DNS Edit credential that the record is a proxied CNAME to `b862eb5d-9147-44c9-92db-65c7cba0f8d7.cfargotunnel.com`; Wrangler OAuth cannot perform or verify the DNS Records mutation. Re-run the Step 3 API GET comparison immediately before the edge request. Expected: public DNS resolves to Cloudflare edge addresses, the API configuration still matches exactly, the edge returns 404 from the ordinary catch-all with valid Cloudflare TLS, and no origin address appears in DNS or response headers. DNS verification is a hard prerequisite for the edge test.
+The helper uses `CLOUDFLARE_DNS_API_TOKEN` only in memory, selects the matching active zone, and exact-checks one record with `type=CNAME`, `name=$STARDUST_PUBLIC_HOST`, `content=$CLOUDFLARE_TUNNEL_ID.cfargotunnel.com`, and `proxied=true`. If the token is absent it fails closed and requires Dashboard/Chrome evidence; the edge test must not continue automatically. With a token, the helper performs the operational second gate itself: HTTPS root status must be 404 and both `server: cloudflare` and `cf-ray` must exist. Its only stdout is `Cloudflare DNS and edge verified`. Re-run the Step 3 API GET comparison immediately before this gate.
 
 ## Task 8: Deploy the protected gateway and generate artifacts
 
