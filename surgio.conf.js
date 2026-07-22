@@ -53,8 +53,8 @@ module.exports = {
     {
       name: `stardust_${uuid}.yaml`,
       template: 'clash',
-      provider: 'stardust',
-      combineProviders: ['hailong', 'liangxin', 'ecydy'],
+      provider: 'ikuuu',
+      combineProviders: ['stardust', 'liangxin_a', 'liangxin_b', 'liangxin_c'],
       customParams: {
         dns: true,
       }
